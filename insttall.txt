@@ -36,5 +36,7 @@ pip isntall qrcode
 pip install PyMySQL
 pip install user-agents
 py -m pip install djangorestframework django-filter
+py -m pip install djangorestframework-simplejwt
+
 
 pip install --upgrade pip &&  pip install psycopg2-binary dj-database-url python-dotenv psycopg2 django PyMySQL certifi requests djangorestframework django-cors-headers Pillow qrcode

@@ -14,11 +14,11 @@ from django.contrib.auth.signals import user_logged_in
 from django.dispatch import receiver
 from .utils import get_client_ip, get_geo_info, get_device_info
 import json
+import uuid
 import os
 import base64
 import random
 import string
-import json
 import smtplib
 from django.db import transaction
 from django.contrib.auth import authenticate, login, logout
@@ -35,28 +35,19 @@ from django.core.mail import send_mail
 from django.utils.http import (urlsafe_base64_encode,urlsafe_base64_decode)
 from django.utils.encoding import force_bytes
 from rest_framework import viewsets
-#from .serializers import UserSerializer, UniqueCodeSerializer, donationSerializer , UserLoginInfoSerializer ,updatesSerializer
 from django.db import IntegrityError
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from django.contrib.auth import get_user_model
 from datetime import datetime
 from .serializers import UserLoginInfoSerializer
-User = get_user_model()
-
 from rest_framework.decorators import api_view
-from rest_framework.response import Response
 from rest_framework import status
-
 from decimal import Decimal, ROUND_HALF_UP
-from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
-from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from django.core.mail import EmailMessage
-
-
 from django.views.decorators.http import require_GET, require_POST
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.middleware.csrf import get_token
@@ -68,139 +59,362 @@ from django.views.decorators.http import require_http_methods
 User = get_user_model()
 
 
-
-from rest_framework import viewsets, filters, status
-from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from datetime import datetime
+from django.db import connection, transaction, DatabaseError , IntegrityError
+from django.utils import timezone
+from rest_framework.decorators import (api_view,permission_classes,authentication_classes,)
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework.pagination import PageNumberPagination
-from django_filters.rest_framework import DjangoFilterBackend
-
-from .models import Patient
-from .serializers import PatientSerializer
-
-
-# -----------------------------------------
-# PATIENT PAGINATION
-# -----------------------------------------
-
-class PatientPagination(PageNumberPagination):
-    page_size = 20
-    page_size_query_param = "page_size"
-    max_page_size = 100
+from .models import OPDAppointment
+import threading
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from .permissions import IsOPDStaff
+OPD_TOKEN_LOCK = threading.Lock()
 
 
-# -----------------------------------------
-# PATIENT MANAGEMENT VIEWSET
-# -----------------------------------------
 
-class PatientViewSet(viewsets.ModelViewSet):
+# -------------------------------------------------
+# COMMON TOKEN GENERATOR
+# Online and Walk-in use the same daily sequence
+# -------------------------------------------------
 
-    serializer_class = PatientSerializer
-    permission_classes = [IsAuthenticated]
-    pagination_class = PatientPagination
+def create_opd_appointment(data, booking_type):
 
-    filter_backends = [
-        DjangoFilterBackend,
-        filters.SearchFilter,
-        filters.OrderingFilter,
-    ]
+    patient_name = str(data.get("patient_name", "")).strip()
+    mobile = str(data.get("mobile", "")).strip()
+    gender = str(data.get("gender", "")).strip()
+    problem = str(data.get("problem", "")).strip()
 
-    filterset_fields = [
-        "gender",
-        "patient_status",
-        "blood_group",
-        "city",
-        "state",
-    ]
+    try:
+        age = int(data.get("age"))
+    except (TypeError, ValueError):
+        return None, "Please enter a valid age."
 
-    search_fields = [
-        "patient_code",
-        "full_name",
-        "father_husband_name",
-        "mobile",
-        "alternate_mobile",
-        "email",
-    ]
+    if not patient_name or not mobile:
+        return None, "Patient name and mobile number are required."
 
-    ordering_fields = [
-        "registration_date",
-        "full_name",
-        "patient_code",
-        "created_at",
-    ]
+    if not mobile.isdigit() or not 10 <= len(mobile) <= 15:
+        return None, "Enter a valid mobile number."
 
-    ordering = ["-registration_date"]
+    if not 0 <= age <= 120:
+        return None, "Age must be between 0 and 120."
 
-    def get_queryset(self):
-        queryset = Patient.objects.all()
+    if gender not in dict(OPDAppointment.GENDER_CHOICES):
+        return None, "Please select a valid gender."
 
-        # Optional status filter
-        patient_status = self.request.query_params.get("status")
+    if problem not in dict(OPDAppointment.TREATMENT_CHOICES):
+        return None, "Please select a valid problem."
 
-        if patient_status:
-            queryset = queryset.filter(
-                patient_status__iexact=patient_status
+    if booking_type not in dict(OPDAppointment.BOOKING_TYPES):
+        return None, "Invalid booking type."
+
+    today = timezone.localdate()
+    date_code = today.strftime("%Y%m%d")
+    prefix = f"OPD-{date_code}-"
+    lock_name = f"opd_token_{date_code}"
+
+    mysql_lock = False
+    sqlite_lock = False
+
+    try:
+
+        # SQLite lock
+        if connection.vendor == "sqlite":
+
+            sqlite_lock = OPD_TOKEN_LOCK.acquire(timeout=15)
+
+            if not sqlite_lock:
+                return None, "Token generation is busy. Please try again."
+
+        # MySQL database lock
+        elif connection.vendor == "mysql":
+
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT GET_LOCK(%s, 15)",
+                    [lock_name]
+                )
+                result = cursor.fetchone()
+
+            if not result or result[0] != 1:
+                return None, "Token generation is busy. Please try again."
+
+            mysql_lock = True
+
+        with transaction.atomic():
+
+            existing_tokens = (
+                OPDAppointment.objects
+                .filter(
+                    token_date=today,
+                    token_number__startswith=prefix
+                )
+                .values_list("token_number", flat=True)
             )
 
-        # Optional gender filter
-        gender = self.request.query_params.get("gender")
+            valid_numbers = []
 
-        if gender:
-            queryset = queryset.filter(
-                gender__iexact=gender
+            for existing_token in existing_tokens:
+                try:
+                    number = int(
+                        existing_token.rsplit("-", 1)[-1]
+                    )
+                    valid_numbers.append(number)
+                except (ValueError, TypeError, AttributeError):
+                    continue
+
+            next_number = max(valid_numbers, default=0) + 1
+
+            token_number = f"{prefix}{next_number:04d}"
+
+            appointment = OPDAppointment.objects.create(
+                patient_name=patient_name,
+                mobile=mobile,
+                age=age,
+                gender=gender,
+                problem=problem,
+                booking_type=booking_type,
+                token_number=token_number,
+                token_date=today,
             )
 
-        return queryset
+        return appointment, None
 
-    # -------------------------------------
-    # ACTIVATE PATIENT
-    # -------------------------------------
+    except (DatabaseError, ValueError, IntegrityError) as e:
 
-    @action(
-        detail=True,
-        methods=["patch"],
-        url_path="activate"
+        print("OPD TOKEN ERROR:", repr(e))
+
+        return None, "Unable to generate token. Please try again."
+
+    finally:
+
+        if mysql_lock:
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT RELEASE_LOCK(%s)",
+                        [lock_name]
+                    )
+            except DatabaseError:
+                pass
+
+        if sqlite_lock:
+            OPD_TOKEN_LOCK.release()
+
+
+# -------------------------------------------------
+# PUBLIC ONLINE BOOKING
+# POST /api/opd/book/
+# -------------------------------------------------
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def book_opd_appointment(request):
+
+    appointment, error = create_opd_appointment(
+        request.data,
+        "Online"
     )
-    def activate(self, request, pk=None):
 
-        patient = self.get_object()
+    if error:
+        return Response(
+            {"error": error},
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
-        patient.patient_status = "Active"
-        patient.save(update_fields=["patient_status"])
+    return Response({
+        "message": "Appointment booked successfully.",
+        "appointment": {
+            "id": appointment.id,
+            "patient_id": appointment.patient_id,
+            "patient_name": appointment.patient_name,
+            "mobile": appointment.mobile,
+            "age": appointment.age,
+            "gender": appointment.gender,
+            "problem": appointment.problem,
+            "token_number": appointment.token_number,
+            "token_date": str(appointment.token_date),
+            "booking_type": appointment.booking_type,
+            "status": appointment.status,
+        }
+    }, status=status.HTTP_201_CREATED)
 
-        serializer = self.get_serializer(patient)
+
+# -------------------------------------------------
+# WALK-IN OPD APPOINTMENT
+# POST /api/opd/walkin/
+# -------------------------------------------------
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def walkin_opd_appointment(request):
+
+    appointment, error_message = create_opd_appointment(
+        request.data,
+        "Walk-in"
+    )
+
+    if error_message:
+        return Response(
+            {"detail": error_message},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    return Response({
+        "message": "Walk-in patient registered successfully.",
+        "appointment": {
+            "id": appointment.id,
+            "patient_id": appointment.patient_id,
+            "patient_name": appointment.patient_name,
+            "mobile": appointment.mobile,
+            "age": appointment.age,
+            "gender": appointment.gender,
+            "problem": appointment.problem,
+            "booking_type": appointment.booking_type,
+            "token_number": appointment.token_number,
+            "token_date": str(appointment.token_date),
+            "doctor_name": appointment.doctor_name,
+            "room_number": appointment.room_number,
+            "status": appointment.status,
+        }
+    }, status=status.HTTP_201_CREATED)
+
+
+# -------------------------------------------------
+# STAFF OPD MANAGEMENT AND PRINTING
+# POST /api/opd/print/<appointment_id>/
+# -------------------------------------------------
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def print_opd_slip(request, appointment_id):
+
+    doctor_name = str(
+        request.data.get("doctor_name", "")
+    ).strip()
+
+    room_number = str(
+        request.data.get("room_number", "")
+    ).strip()
+
+    if not doctor_name:
+        return Response(
+            {"detail": "Please assign a doctor."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not room_number:
+        return Response(
+            {"detail": "Please assign a room number."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    try:
+
+        with transaction.atomic():
+
+            appointment = get_object_or_404(
+                OPDAppointment.objects.select_for_update(),
+                id=appointment_id
+            )
+
+            # Generate Patient ID only once
+            if not appointment.patient_id:
+
+                appointment.patient_id = (
+                    f"PAT-{uuid.uuid4().hex[:12].upper()}"
+                )
+
+            # Assign doctor and room
+            appointment.doctor_name = doctor_name
+            appointment.room_number = room_number
+
+            # Update print status
+            appointment.status = "Printed"
+            appointment.printed_at = timezone.now()
+
+            appointment.save(
+                update_fields=[
+                    "patient_id",
+                    "doctor_name",
+                    "room_number",
+                    "status",
+                    "printed_at",
+                ]
+            )
 
         return Response({
-            "message": "Patient activated successfully.",
-            "patient": serializer.data
+            "message": "OPD slip prepared successfully.",
+            "appointment": {
+                "id": appointment.id,
+                "patient_id": appointment.patient_id,
+                "patient_name": appointment.patient_name,
+                "mobile": appointment.mobile,
+                "age": appointment.age,
+                "gender": appointment.gender,
+                "problem": appointment.problem,
+                "booking_type": appointment.booking_type,
+                "token_number": appointment.token_number,
+                "token_date": str(appointment.token_date),
+                "doctor_name": appointment.doctor_name,
+                "room_number": appointment.room_number,
+                "status": appointment.status,
+                "printed_at": appointment.printed_at,
+            },
+            "opd_fee": 100,
         }, status=status.HTTP_200_OK)
 
-    # -------------------------------------
-    # DEACTIVATE PATIENT
-    # -------------------------------------
+    except IntegrityError as e:
 
-    @action(
-        detail=True,
-        methods=["patch"],
-        url_path="deactivate"
-    )
-    def deactivate(self, request, pk=None):
+        print("PATIENT ID ERROR:", repr(e))
 
-        patient = self.get_object()
-
-        patient.patient_status = "Inactive"
-        patient.save(update_fields=["patient_status"])
-
-        serializer = self.get_serializer(patient)
-
-        return Response({
-            "message": "Patient deactivated successfully.",
-            "patient": serializer.data
-        }, status=status.HTTP_200_OK)
+        return Response(
+            {"detail": "Unable to generate Patient ID. Please try again."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
 
+# -------------------------------------------------
+# OPD APPOINTMENT LIST
+# GET /api/opd/appointments/
+# -------------------------------------------------
 
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def opd_appointment_list(request):
+
+    today = timezone.localdate()
+
+    appointments = OPDAppointment.objects.filter(
+        token_date=today
+    ).order_by("id")
+
+    data = []
+
+    for item in appointments:
+
+        data.append({
+            "id": item.id,
+            "patient_id": item.patient_id,
+            "patient_name": item.patient_name,
+            "mobile": item.mobile,
+            "age": item.age,
+            "gender": item.gender,
+            "problem": item.problem,
+            "booking_type": item.booking_type,
+            "token_number": item.token_number,
+            "token_date": str(item.token_date),
+            "doctor_name": item.doctor_name,
+            "room_number": item.room_number,
+            "status": item.status,
+            "printed_at": item.printed_at,
+        })
+
+    return Response(data, status=status.HTTP_200_OK)
 
 
 # ==========================================
@@ -530,65 +744,68 @@ def sendotp_api(request):
 # =========================================
 # LOGIN API
 # =========================================
+
 @csrf_exempt
+@require_POST
 def login_api(request):
+    try:
+        data = json.loads(request.body or "{}")
 
-    if request.method == "POST":
+        email = data.get("email", "").strip()
+        password = data.get("password", "")
 
-        data = json.loads(request.body)
-
-        email = data.get("email")
-        password = data.get("password")
-
-        try:
-
-            user = User.objects.get(email=email)
-
-            # CHECK PASSWORD
-            if user.check_password(password):
-
-                # VERY IMPORTANT
-                user.backend = (
-                    "django.contrib.auth.backends.ModelBackend"
-                )
-
-                # LOGIN SESSION
-                login(request, user)
-
-                return JsonResponse({
-                    "success": True,
-                    "message": "Login Successful",
-                    "user": {
-                        "id": user.id,
-                        "role": user.role,
-                        "username": user.username,
-                        "email": user.email,
-                        "first_name": user.first_name,
-                        "last_name": user.last_name,
-                        "mobileno": user.mobileno,
-                        "gender": user.gender,
-                        "address": user.address,
-                        "image": str(user.image)
-                                }
-                })
-
-            else:
-
-                return JsonResponse({
-                    "success": False,
-                    "message": "Invalid Password"
-                })
-
-        except User.DoesNotExist:
-
+        if not email or not password:
             return JsonResponse({
                 "success": False,
-                "message": "Email Not Found"
-            })
+                "message": "Email and password are required."
+            }, status=400)
 
-    return JsonResponse({
-        "success": False
-    })
+        try:
+            user = User.objects.get(email__iexact=email)
+        except User.DoesNotExist:
+            return JsonResponse({
+                "success": False,
+                "message": "Invalid email or password."
+            }, status=401)
+
+        if not user.is_active or not user.check_password(password):
+            return JsonResponse({
+                "success": False,
+                "message": "Invalid email or password."
+            }, status=401)
+
+        user.backend = "django.contrib.auth.backends.ModelBackend"
+        login(request, user)
+
+        return JsonResponse({
+            "success": True,
+            "message": "Login successful.",
+            "user": {
+                "id": user.id,
+                "username": user.username,
+                "email": user.email,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "role": getattr(user, "role", ""),
+                "mobileno": getattr(user, "mobileno", ""),
+                "gender": getattr(user, "gender", ""),
+                "address": getattr(user, "address", ""),
+                "image": user.image.url if getattr(user, "image", None) else None
+            }
+        })
+
+    except json.JSONDecodeError:
+        return JsonResponse({
+            "success": False,
+            "message": "Invalid JSON data."
+        }, status=400)
+
+    except Exception as e:
+        return JsonResponse({
+            "success": False,
+            "message": str(e)
+        }, status=500)
+
 
 # =========================================
 # LOGOUT API
@@ -847,6 +1064,4 @@ class ChangePasswordAPIView(APIView):
                 "success": False,
                 "message": "User not found"
             })
-
-
 

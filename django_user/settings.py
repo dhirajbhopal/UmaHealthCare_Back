@@ -19,9 +19,10 @@ DEBUG = False  # Turn off debug in production
 APPEND_SLASH = True
 SESSION_SAVE_EVERY_REQUEST = True
 
+
 # Add your API subdomain here if you are using one (e.g., 'api.pjkss.com')
 #ALLOWED_HOSTS = ['pjkss.com', 'www.pjkss.com', '127.0.0.1' , 'http://127.0.0.1:3000', 'pjkss.pythonanywhere.com']
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = ['dhirajpatel.pythonanywhere.com']
 
 # CSRF and session cookies
 SESSION_COOKIE_SAMESITE = 'None'
@@ -32,22 +33,33 @@ CORS_ALLOW_CREDENTIALS = True
 
 # Allow your React origin (including www variant for production)
 CORS_ALLOWED_ORIGINS = [
-    "https://pjkss.pythonanywhere.com",
+    "https://dhirajpatel.pythonanywhere.com",
+    "https://www.umahealthcare.in/"
+    "https://umahealthcare.in"
+
     "http://127.0.0.1:3000",
     "http://127.0.0.1:8000",
-    "http://localhost:3000"
+    "http://localhost:3000",
+    "http://127.0.0.1:8000"
 
 ]
 
 CSRF_TRUSTED_ORIGINS = [
-    "https://pjkss.pythonanywhere.com",
+    "https://dhirajpatel.pythonanywhere.com",
+    "https://www.umahealthcare.in/"
+    "https://umahealthcare.in"
     "http://127.0.0.1:3000",
     "http://127.0.0.1:8000",
-    "http://localhost:3000"
+    "http://localhost:3000",
+    "http://127.0.0.1:8000"
 ]
 
 
-
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+    ],
+}
 
 # Application definition
 # APPLICATIONS
@@ -62,6 +74,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'core',
     'django_user',
+    'django_filters',
     'rest_framework.authtoken',
 ]
 
@@ -120,6 +133,14 @@ DATABASES = {
     }
 }
 
+"""
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
+    }
+}
+"""
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
