@@ -12,12 +12,6 @@ from pathlib import Path
 from django.db.models import Q
 from decimal import Decimal
 
-
-
-
-
-
-
 # Create your models here.
 
 def filepathadmin(req,filename):
@@ -91,10 +85,6 @@ class UserLoginInfo(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.ip_address}"
-
-
-
-
 
 
 
@@ -203,5 +193,51 @@ class OPDAppointment(models.Model):
         return (
             f"{self.patient_id or 'New Patient'} - "
             f"{self.token_number} - {self.patient_name}"
+        )
+
+
+
+class PatientMedicalReport(models.Model):
+
+    # Patient Information
+    patient = models.ForeignKey(
+        OPDAppointment,
+        on_delete=models.PROTECT,
+        related_name="medical_reports",
+        to_field="patient_id"
+    )
+
+    patient_name = models.CharField(max_length=150)
+
+    age = models.PositiveSmallIntegerField()
+
+    referred_by = models.CharField(
+        max_length=150,
+        blank=True
+    )
+
+    # Report Information
+    sample_collection_date = models.DateField()
+
+    report_date = models.DateField()
+
+    investigation = models.CharField(max_length=300)
+
+    result = models.CharField(max_length=300)
+
+    unit = models.CharField(max_length=100, blank=True)
+
+    ref_range = models.CharField(max_length=100, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "patient_medical_reports"
+        ordering = ["-report_date", "-id"]
+
+    def __str__(self):
+        return (
+            f"{self.patient.patient_id} - "
+            f"{self.investigation}"
         )
 

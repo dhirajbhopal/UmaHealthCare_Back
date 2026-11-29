@@ -18,5 +18,7 @@ urlpatterns = [
     path('api/password-reset/', views.PasswordResetAPIView.as_view(), name='password_reset'),
     path('api/reset-password/', views.PasswordResetConfirmAPIView.as_view(), name='reset-password'),
     path('api/change-password/',views.ChangePasswordAPIView.as_view(),),
+    path("lab/patient-reports/",views.lab_patient_reports,name="lab_patient_reports"),
+    path("lab/create-report/",views.create_lab_report,name="create_lab_report"),
     path("", include(router.urls)),
 ]

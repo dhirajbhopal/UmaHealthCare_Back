@@ -1,17 +1,32 @@
+from rest_framework.permissions import BasePermission
 
 from rest_framework.permissions import BasePermission
 
-
-class IsOPDStaff(BasePermission):
-
-    message = "You are not authorized to access the OPD counter."
+class IsAuthorizedHospitalUser(BasePermission):
 
     def has_permission(self, request, view):
+
         user = request.user
 
         if not user or not user.is_authenticated:
             return False
 
-        role = str(getattr(user, "role", "")).strip().lower()
+        allowed_roles = [
+            "admin",
+            "superadmin",
+            "lab_technician",
+            "OPDStaff",
+            "BillingStaff",
+            "LabStaff",
+            "MedicalStaff",
 
-        return role in ["admin", "opd staff"]
+        ]
+
+        user_role = (getattr(user, "role", "") or "").strip().lower()
+
+        allowed_roles = [role.lower() for role in allowed_roles]
+
+        return (
+            user.is_superuser
+            or user_role in allowed_roles
+        )

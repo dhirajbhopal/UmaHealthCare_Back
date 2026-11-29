@@ -13,6 +13,9 @@ from django.db.models import Sum
 from django.contrib.auth.signals import user_logged_in
 from django.dispatch import receiver
 from .utils import get_client_ip, get_geo_info, get_device_info
+from rest_framework.authtoken.models import Token
+from django.views.decorators.http import require_POST
+import json
 import json
 import uuid
 import os
@@ -65,10 +68,12 @@ from django.utils import timezone
 from rest_framework.decorators import (api_view,permission_classes,authentication_classes,)
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from .models import OPDAppointment
+from .models import OPDAppointment,PatientMedicalReport
 import threading
 from rest_framework_simplejwt.authentication import JWTAuthentication
-from .permissions import IsOPDStaff
+from .permissions import IsAuthorizedHospitalUser
+from django.utils.dateparse import parse_date
+from rest_framework import status
 OPD_TOKEN_LOCK = threading.Lock()
 
 
@@ -247,8 +252,7 @@ def book_opd_appointment(request):
 # -------------------------------------------------
 
 @api_view(["POST"])
-@authentication_classes([])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthorizedHospitalUser])
 def walkin_opd_appointment(request):
 
     appointment, error_message = create_opd_appointment(
@@ -288,8 +292,7 @@ def walkin_opd_appointment(request):
 # -------------------------------------------------
 
 @api_view(["POST"])
-@authentication_classes([])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthorizedHospitalUser])
 def print_opd_slip(request, appointment_id):
 
     doctor_name = str(
@@ -383,8 +386,7 @@ def print_opd_slip(request, appointment_id):
 # -------------------------------------------------
 
 @api_view(["GET"])
-@authentication_classes([])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthorizedHospitalUser])
 def opd_appointment_list(request):
 
     today = timezone.localdate()
@@ -741,8 +743,9 @@ def sendotp_api(request):
         })
 
 
+
 # =========================================
-# LOGIN API
+# LOGIN API WITH SESSION + TOKEN
 # =========================================
 
 @csrf_exempt
@@ -774,12 +777,17 @@ def login_api(request):
                 "message": "Invalid email or password."
             }, status=401)
 
+        # Existing Django Session Login
         user.backend = "django.contrib.auth.backends.ModelBackend"
         login(request, user)
+
+        # Generate or get API Token
+        token, created = Token.objects.get_or_create(user=user)
 
         return JsonResponse({
             "success": True,
             "message": "Login successful.",
+            "token": token.key,
             "user": {
                 "id": user.id,
                 "username": user.username,
@@ -1065,3 +1073,163 @@ class ChangePasswordAPIView(APIView):
                 "message": "User not found"
             })
 
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_patient_reports(request):
+    """
+    Search patient by Patient ID and return patient details
+    with all previously saved medical reports.
+    """
+    patient_id = request.query_params.get("patient_id", "").strip()
+
+    if not patient_id:
+        return Response(
+            {"error": "Please enter Patient ID."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    patient = OPDAppointment.objects.filter(
+        patient_id__iexact=patient_id
+    ).first()
+
+    if not patient:
+        return Response(
+            {"error": "Patient not found. Please check Patient ID."},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    reports = PatientMedicalReport.objects.filter(
+        patient=patient
+    ).order_by("-report_date", "-id")
+
+    report_data = [
+        {
+            "id": report.id,
+            "patient_id": report.patient.patient_id,
+            "patient_name": report.patient_name,
+            "age": report.age,
+            "referred_by": report.referred_by,
+            "sample_collection_date": report.sample_collection_date,
+            "report_date": report.report_date,
+            "investigation": report.investigation,
+            "result": report.result,
+            "unit": report.unit,
+            "ref_range": report.ref_range,
+        }
+        for report in reports
+    ]
+
+    return Response({
+        "patient": {
+            "patient_id": patient.patient_id,
+            "patient_name": patient.patient_name,
+            "age": patient.age,
+            "mobile": patient.mobile,
+            "doctor_name": patient.doctor_name,
+            "room_number": patient.room_number,
+        },
+        "reports": report_data
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def create_lab_report(request):
+    """
+    Save a new medical investigation/report for an existing patient.
+    No Django authentication or role checking is applied.
+    """
+    patient_id = str(request.data.get("patient_id", "")).strip()
+
+    if not patient_id:
+        return Response(
+            {"error": "Patient ID is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    patient = OPDAppointment.objects.filter(
+        patient_id__iexact=patient_id
+    ).first()
+
+    if not patient:
+        return Response(
+            {"error": "Patient not found. Please check Patient ID."},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    sample_collection_date = parse_date(
+        str(request.data.get("sample_collection_date", "")).strip()
+    )
+    report_date = parse_date(
+        str(request.data.get("report_date", "")).strip()
+    )
+
+    investigation = str(request.data.get("investigation", "")).strip()
+    result = str(request.data.get("result", "")).strip()
+
+    referred_by = str(request.data.get("referred_by", "")).strip()
+    unit = str(request.data.get("unit", "")).strip()
+    ref_range = str(request.data.get("ref_range", "")).strip()
+
+    if not sample_collection_date:
+        return Response(
+            {"error": "Valid Sample Collection Date is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not report_date:
+        return Response(
+            {"error": "Valid Report Date is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if report_date < sample_collection_date:
+        return Response(
+            {"error": "Report Date cannot be before Sample Collection Date."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not investigation:
+        return Response(
+            {"error": "Investigation is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not result:
+        return Response(
+            {"error": "Result is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    report = PatientMedicalReport.objects.create(
+        patient=patient,
+        patient_name=patient.patient_name,
+        age=patient.age,
+        referred_by=referred_by,
+        sample_collection_date=sample_collection_date,
+        report_date=report_date,
+        investigation=investigation,
+        result=result,
+        unit=unit,
+        ref_range=ref_range,
+    )
+
+    return Response({
+        "message": "Medical report saved successfully.",
+        "report": {
+            "id": report.id,
+            "patient_id": patient.patient_id,
+            "patient_name": report.patient_name,
+            "age": report.age,
+            "referred_by": report.referred_by,
+            "sample_collection_date": report.sample_collection_date,
+            "report_date": report.report_date,
+            "investigation": report.investigation,
+            "result": report.result,
+            "unit": report.unit,
+            "ref_range": report.ref_range,
+        }
+    }, status=status.HTTP_201_CREATED)

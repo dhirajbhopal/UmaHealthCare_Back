@@ -22,7 +22,8 @@ SESSION_SAVE_EVERY_REQUEST = True
 
 # Add your API subdomain here if you are using one (e.g., 'api.pjkss.com')
 #ALLOWED_HOSTS = ['pjkss.com', 'www.pjkss.com', '127.0.0.1' , 'http://127.0.0.1:3000', 'pjkss.pythonanywhere.com']
-ALLOWED_HOSTS = ['dhirajpatel.pythonanywhere.com']
+#ALLOWED_HOSTS = ['dhirajpatel.pythonanywhere.com']
+ALLOWED_HOSTS = ['*']
 
 # CSRF and session cookies
 SESSION_COOKIE_SAMESITE = 'None'
@@ -34,9 +35,8 @@ CORS_ALLOW_CREDENTIALS = True
 # Allow your React origin (including www variant for production)
 CORS_ALLOWED_ORIGINS = [
     "https://dhirajpatel.pythonanywhere.com",
-    "https://www.umahealthcare.in/"
-    "https://umahealthcare.in"
-
+    "https://www.umahealthcare.in",
+    "https://umahealthcare.in",
     "http://127.0.0.1:3000",
     "http://127.0.0.1:8000",
     "http://localhost:3000",
@@ -46,8 +46,8 @@ CORS_ALLOWED_ORIGINS = [
 
 CSRF_TRUSTED_ORIGINS = [
     "https://dhirajpatel.pythonanywhere.com",
-    "https://www.umahealthcare.in/"
-    "https://umahealthcare.in"
+    "https://www.umahealthcare.in",
+    "https://umahealthcare.in",
     "http://127.0.0.1:3000",
     "http://127.0.0.1:8000",
     "http://localhost:3000",
@@ -56,8 +56,9 @@ CSRF_TRUSTED_ORIGINS = [
 
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'rest_framework.authentication.TokenAuthentication',
+        'rest_framework.authentication.SessionAuthentication',
     ],
 }
 
@@ -76,7 +77,7 @@ INSTALLED_APPS = [
     'django_user',
     'django_filters',
     'rest_framework.authtoken',
-]
+    ]
 
 REST_FRAMEWORK = {
        'DEFAULT_AUTHENTICATION_CLASSES': [
@@ -121,7 +122,7 @@ TEMPLATES = [
 WSGI_APPLICATION = 'django_user.wsgi.application'
 
 
-# MySQL Database Configuration for pythonanywhere
+"""# MySQL Database Configuration for pythonanywhere
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
@@ -131,16 +132,16 @@ DATABASES = {
         'HOST': 'dhirajpatel.mysql.pythonanywhere-services.com',
         'PORT': '3306',
     }
-}
+}"""
 
-"""
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
     }
 }
-"""
+
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
