@@ -15,6 +15,7 @@ from django.dispatch import receiver
 from .utils import get_client_ip, get_geo_info, get_device_info
 from rest_framework.authtoken.models import Token
 from django.views.decorators.http import require_POST
+from rest_framework.authentication import TokenAuthentication
 import json
 import json
 import uuid
@@ -28,6 +29,7 @@ from django.contrib.auth import authenticate, login, logout
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework.decorators import action
 import qrcode
 from io import BytesIO
 from rest_framework.views import APIView
@@ -58,9 +60,17 @@ from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from django.core.files.images import get_image_dimensions
 from django.views.decorators.http import require_http_methods
+from django.db.models import Q
+from rest_framework.permissions import IsAuthenticated
+from .models import MedicineDetail, MedicineSellDetail,MedicineSaleBill
+from .serializers import (MedicineDetailSerializer, 
+    MedicineCounterSerializer, MedicineSaleSerializer,
+     MedicineSaleBillSerializer,
+    MedicineSaleSerializer,
+    PatientSerializer
+    )
 
 User = get_user_model()
-
 
 from datetime import datetime
 from django.db import connection, transaction, DatabaseError , IntegrityError
@@ -74,6 +84,13 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from .permissions import IsAuthorizedHospitalUser
 from django.utils.dateparse import parse_date
 from rest_framework import status
+import logging
+
+from rest_framework import viewsets, filters
+from rest_framework.permissions import AllowAny
+from rest_framework import viewsets, filters
+from .serializers import PatientSerializer
+logger = logging.getLogger(__name__)
 OPD_TOKEN_LOCK = threading.Lock()
 
 
@@ -1135,8 +1152,7 @@ def lab_patient_reports(request):
 
 
 @api_view(["POST"])
-@authentication_classes([])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthorizedHospitalUser])
 def create_lab_report(request):
     """
     Save a new medical investigation/report for an existing patient.
@@ -1233,3 +1249,309 @@ def create_lab_report(request):
             "ref_range": report.ref_range,
         }
     }, status=status.HTTP_201_CREATED)
+
+
+
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthorizedHospitalUser])
+def medicine_newentry(request):
+
+    if request.method == 'GET':
+        medicines = MedicineDetail.objects.all()
+        serializer = MedicineDetailSerializer(medicines, many=True)
+        return Response(serializer.data)
+
+    elif request.method == 'POST':
+        serializer = MedicineDetailSerializer(data=request.data)
+
+        if serializer.is_valid():
+            serializer.save(created_by=request.user)
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'PUT', 'PATCH', 'DELETE'])
+@permission_classes([IsAuthorizedHospitalUser])
+def medicine_detail(request, pk):
+
+    try:
+        medicine = MedicineDetail.objects.get(pk=pk)
+    except MedicineDetail.DoesNotExist:
+        return Response(
+            {"error": "Medicine not found"},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    if request.method == 'GET':
+        serializer = MedicineDetailSerializer(medicine)
+        return Response(serializer.data)
+
+    elif request.method in ['PUT', 'PATCH']:
+        serializer = MedicineDetailSerializer(
+            medicine,
+            data=request.data,
+            partial=(request.method == 'PATCH')
+        )
+
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data)
+
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    elif request.method == 'DELETE':
+        medicine.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+
+class MedicineCounterViewSet(viewsets.ReadOnlyModelViewSet):
+
+    serializer_class = MedicineCounterSerializer
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthorizedHospitalUser]
+
+    queryset = MedicineDetail.objects.filter(
+        status=True
+    ).order_by("medicine_name")
+
+    @action(detail=False, methods=["get"])
+    def search(self, request):
+
+        search_text = request.query_params.get("q", "").strip()
+
+        queryset = self.get_queryset()
+
+        if search_text:
+            queryset = queryset.filter(
+                Q(medicine_name__icontains=search_text) |
+                Q(medicine_code__icontains=search_text) |
+                Q(generic_name__icontains=search_text) |
+                Q(batch_no__icontains=search_text)
+            )
+
+        serializer = self.get_serializer(
+            queryset,
+            many=True
+        )
+
+        return Response(serializer.data)
+
+
+class MedicineSaleViewSet(viewsets.ModelViewSet):
+
+    serializer_class = MedicineSaleSerializer
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthorizedHospitalUser]
+
+    http_method_names = [
+        "get",
+        "post",
+        "head",
+        "options",
+    ]
+
+    queryset = MedicineSellDetail.objects.select_related(
+        "medicine",
+        "sold_by"
+    ).all()
+
+    def get_queryset(self):
+
+        queryset = super().get_queryset()
+
+        bill_no = self.request.query_params.get("bill_no")
+
+        if bill_no:
+            queryset = queryset.filter(
+                bill_no__icontains=bill_no
+            )
+
+        return queryset
+
+    def perform_create(self, serializer):
+
+        serializer.save(
+            sold_by=self.request.user
+        )
+
+
+
+
+class MedicineDetailViewSet(viewsets.ModelViewSet):
+
+    queryset = MedicineDetail.objects.all().order_by("medicine_name")
+    serializer_class = MedicineDetailSerializer
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthorizedHospitalUser]
+
+    # Medicine Sale Counter
+    @action(detail=False, methods=["get"], url_path="counter")
+    def counter(self, request):
+
+        search_text = request.query_params.get("q", "").strip()
+
+        queryset = MedicineDetail.objects.filter(
+            status=True
+        ).order_by("medicine_name")
+
+        if search_text:
+            queryset = queryset.filter(
+                Q(medicine_name__icontains=search_text) |
+                Q(medicine_code__icontains=search_text) |
+                Q(generic_name__icontains=search_text) |
+                Q(batch_no__icontains=search_text)
+            )
+
+        serializer = MedicineCounterSerializer(
+            queryset,
+            many=True
+        )
+
+        return Response(serializer.data)
+
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthorizedHospitalUser])
+def medicine_counter(request):
+
+    try:
+        search_text = request.query_params.get('q', '').strip()
+
+        medicines = MedicineDetail.objects.filter(
+            status=True
+        )
+
+        if search_text:
+
+            medicines = medicines.filter(
+                Q(medicine_name__icontains=search_text) |
+                Q(medicine_code__icontains=search_text) |
+                Q(generic_name__icontains=search_text) |
+                Q(batch_no__icontains=search_text)
+            )
+
+        medicines = medicines.order_by('medicine_name')
+
+        serializer = MedicineCounterSerializer(
+            medicines,
+            many=True
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
+    except Exception as e:
+
+        logger.exception("Medicine counter search error")
+
+        return Response(
+            {
+                "error": "Medicine search failed",
+                "details": str(e)
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+
+
+
+
+class MedicineSaleBillViewSet(viewsets.ModelViewSet):
+
+    serializer_class = MedicineSaleBillSerializer
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthorizedHospitalUser]
+
+    http_method_names = [
+        "get",
+        "post",
+        "head",
+        "options",
+    ]
+
+    queryset = MedicineSaleBill.objects.select_related(
+        "sold_by"
+    ).prefetch_related(
+        "items__medicine"
+    ).all()
+
+    def perform_create(self, serializer):
+        serializer.save()
+
+
+class MedicineSaleViewSet(viewsets.ReadOnlyModelViewSet):
+
+    serializer_class = MedicineSaleSerializer
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthorizedHospitalUser]
+
+    queryset = MedicineSellDetail.objects.select_related(
+        "medicine",
+        "sold_by",
+        "sale_bill"
+    ).all()
+
+    def get_queryset(self):
+
+        queryset = super().get_queryset()
+
+        bill_no = self.request.query_params.get("bill_no")
+
+        if bill_no:
+            queryset = queryset.filter(bill_no__icontains=bill_no)
+
+        return queryset
+
+
+class MedicineSaleBillViewSet(viewsets.ModelViewSet):
+
+    serializer_class = MedicineSaleBillSerializer
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthorizedHospitalUser]
+
+    http_method_names = [
+        "get",
+        "post",
+        "head",
+        "options",
+    ]
+
+    queryset = MedicineSaleBill.objects.select_related(
+        "sold_by"
+    ).prefetch_related(
+        "items__medicine"
+    ).all()
+
+    def perform_create(self, serializer):
+        serializer.save()
+
+
+
+
+class PatientViewSet(viewsets.ModelViewSet):
+
+    queryset = OPDAppointment.objects.all().order_by("-id")
+    serializer_class = PatientSerializer
+    permission_classes = [AllowAny]
+
+    filter_backends = [filters.SearchFilter]
+
+    search_fields = [
+        "patient_id",
+        "patient_name",
+        "age",
+        "doctor_name",
+        "mobile",
+    ]

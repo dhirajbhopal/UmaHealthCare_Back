@@ -18,7 +18,8 @@ class IsAuthorizedHospitalUser(BasePermission):
             "OPDStaff",
             "BillingStaff",
             "LabStaff",
-            "MedicalStaff",
+            "MedicalStore"
+            "MedecineInventry"
 
         ]
 

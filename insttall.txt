@@ -16,6 +16,7 @@ npm install html2pdf.js
 npm install @craco/craco
 npm install react-easy-crop
 npm install lucide-react
+npm install xlsx
 
 
 

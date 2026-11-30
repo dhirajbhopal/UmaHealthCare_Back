@@ -19,3 +19,28 @@ check version1 :- "C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe" --vers
 path:- C:\Program Files\MySQL\MySQL Server 8.0\bin  (important)
 
 backup MySQL database :- mysqldump -u pjkssdhiraj -p pjkss_db > "C:\Users\Dhiraj-PC\Desktop\pjkss_backup.sql"
+
+Delete All tables
+
+SET FOREIGN_KEY_CHECKS = 0;
+
+SET @tables = NULL;
+
+SELECT GROUP_CONCAT(
+    CONCAT('`', table_name, '`')
+) INTO @tables
+FROM information_schema.tables
+WHERE table_schema = DATABASE()
+AND table_type = 'BASE TABLE';
+
+SET @sql = IF(
+    @tables IS NOT NULL,
+    CONCAT('DROP TABLE ', @tables),
+    'SELECT "No tables found"'
+);
+
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET FOREIGN_KEY_CHECKS = 1;
