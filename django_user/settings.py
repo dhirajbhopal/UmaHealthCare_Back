@@ -22,8 +22,8 @@ SESSION_SAVE_EVERY_REQUEST = True
 
 # Add your API subdomain here if you are using one (e.g., 'api.pjkss.com')
 #ALLOWED_HOSTS = ['pjkss.com', 'www.pjkss.com', '127.0.0.1' , 'http://127.0.0.1:3000', 'pjkss.pythonanywhere.com']
-#ALLOWED_HOSTS = ['dhirajpatel.pythonanywhere.com']
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = ['dhirajpatel.pythonanywhere.com']
+#ALLOWED_HOSTS = ['*']
 
 # CSRF and session cookies
 SESSION_COOKIE_SAMESITE = 'None'
@@ -122,7 +122,7 @@ TEMPLATES = [
 WSGI_APPLICATION = 'django_user.wsgi.application'
 
 
-""" # MySQL Database Configuration for pythonanywhere
+ # MySQL Database Configuration for pythonanywhere
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
@@ -141,7 +141,7 @@ DATABASES = {
         'NAME': BASE_DIR / 'db.sqlite3',
     }
 }
-
+"""
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
