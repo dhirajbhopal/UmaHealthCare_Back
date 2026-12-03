@@ -1,307 +1,350 @@
 
 from django.contrib import admin
-from django.contrib.auth.admin import UserAdmin as DefaultUserAdmin
-from django.utils.html import format_html
+from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
 from .models import (
-    MedicineDetail,
-    MedicineSellDetail,
-    StaffDetail,
     User,
     UserLoginInfo,
     OPDAppointment,
     PatientMedicalReport,
+    LabTest,
+    LabBill,
+    LabBillItem,
+    MedicineDetail,
+    MedicineSaleBill,
+    MedicineSellDetail,
+    StaffDetail,
 )
 
+
 # =====================================================
-# CUSTOM USER
+# CUSTOM USER ADMIN
 # =====================================================
 
 @admin.register(User)
-class CustomUserAdmin(DefaultUserAdmin):
+class CustomUserAdmin(BaseUserAdmin):
 
     list_display = (
         "username",
         "email",
-        "role",
         "mobileno",
-        "is_active",
-        "is_staff",
-        "is_superuser",
-    )
-
-    list_filter = (
-        "is_active",
-        "is_staff",
-        "is_superuser",
         "role",
         "gender",
+        "is_staff",
+        "is_active",
     )
 
     search_fields = (
         "username",
         "email",
-        "first_name",
-        "last_name",
         "mobileno",
+        "role",
     )
 
-    ordering = ("email",)
-
-    readonly_fields = (
-        "last_login",
-        "date_joined",
+    list_filter = (
+        "role",
+        "gender",
+        "is_staff",
+        "is_superuser",
+        "is_active",
     )
 
-    fieldsets = (
-        (None, {
+    ordering = ("-id",)
+
+    fieldsets = BaseUserAdmin.fieldsets + (
+        ("Additional Information", {
             "fields": (
-                "username",
-                "email",
-                "password",
-            )
-        }),
-        ("Personal Information", {
-            "fields": (
-                "first_name",
-                "last_name",
-                "role",
-                "image",
-                "address",
                 "mobileno",
                 "gender",
-            )
-        }),
-        ("Permissions", {
-            "fields": (
-                "is_active",
-                "is_staff",
-                "is_superuser",
-                "groups",
-                "user_permissions",
-            )
-        }),
-        ("Important Dates", {
-            "fields": (
-                "last_login",
-                "date_joined",
-            )
-        }),
-    )
-
-    add_fieldsets = (
-        (None, {
-            "classes": ("wide",),
-            "fields": (
-                "username",
-                "email",
-                "password1",
-                "password2",
                 "role",
-            ),
+                "address",
+                "image",
+            )
         }),
     )
 
 
 # =====================================================
-# USER LOGIN INFO
+# USER LOGIN INFORMATION
 # =====================================================
 
 @admin.register(UserLoginInfo)
 class UserLoginInfoAdmin(admin.ModelAdmin):
 
     list_display = (
-        "id",
         "user",
+        "ip_address",
+        "city",
+        "region",
+        "country",
+        "browser",
+        "os",
+        "device",
+        "login_time",
     )
 
-    search_fields = ("user__username", "user__email")
-    list_per_page = 25
+    search_fields = (
+        "user__username",
+        "user__email",
+        "ip_address",
+        "city",
+        "country",
+    )
+
+    list_filter = (
+        "country",
+        "region",
+        "browser",
+        "os",
+        "login_time",
+    )
+
+    readonly_fields = ("login_time",)
+
+    date_hierarchy = "login_time"
+
+    ordering = ("-login_time",)
 
 
-
+# =====================================================
+# OPD APPOINTMENT / PATIENT
+# =====================================================
 
 @admin.register(OPDAppointment)
 class OPDAppointmentAdmin(admin.ModelAdmin):
+
     list_display = (
-        "token_number",
-        "token_date",
         "patient_id",
         "patient_name",
+        "patient_category",
         "mobile",
         "age",
         "gender",
         "problem",
         "booking_type",
+        "token_number",
         "doctor_name",
         "room_number",
         "status",
-        "printed_at",
-        "created_at",
-    )
-
-    # Edit these columns directly from the admin table view
-    list_editable = (
-        "doctor_name",
-        "room_number",
-        "status",
-    )
-
-    list_display_links = ("token_number", "patient_name")
-
-    list_filter = (
-        "status",
-        "booking_type",
-        "gender",
-        "problem",
-        "token_date",
         "created_at",
     )
 
     search_fields = (
-        "token_number",
+        "patient_id",
         "patient_name",
         "mobile",
-        "doctor_name",
-        "room_number",
+        "token_number",
+        "patient_address",
     )
 
-    readonly_fields = ("created_at",)
-    date_hierarchy = "token_date"
-    ordering = ("id",)
-    list_per_page = 25
-
-    fieldsets = (
-        (
-            "Patient Information",
-            {
-                "fields": ("patient_name", "mobile", "age", "gender", "problem"),
-            },
-        ),
-        (
-            "Appointment Information",
-            {
-                "fields": ("token_number", "token_date", "booking_type"),
-            },
-        ),
-        (
-            "OPD Counter Information",
-            {
-                "fields": ("doctor_name", "room_number", "status"),
-            },
-        ),
-        (
-            "Timestamps",
-            {
-                "fields": ("printed_at", "created_at"),
-            },
-        ),
+    list_filter = (
+        "patient_category",
+        "booking_type",
+        "gender",
+        "problem",
+        "status",
+        "token_date",
     )
 
-    actions = ["mark_as_printed", "mark_as_pending"]
+    readonly_fields = (
+        "patient_id",
+        "created_at",
+        "printed_at",
+    )
 
-    @admin.action(description="Mark selected appointments as Printed")
-    def mark_as_printed(self, request, queryset):
-        now = timezone.now()
-        updated = queryset.update(status="Printed", printed_at=now)
-        self.message_user(request, f"{updated} appointment(s) marked as Printed.")
+    date_hierarchy = "created_at"
 
-    @admin.action(description="Mark selected appointments as Pending")
-    def mark_as_pending(self, request, queryset):
-        updated = queryset.update(status="Pending")
-        self.message_user(request, f"{updated} appointment(s) marked as Pending.")
+    ordering = ("-id",)
 
 
-
-
-
+# =====================================================
+# PATIENT MEDICAL REPORT
+# =====================================================
 
 @admin.register(PatientMedicalReport)
 class PatientMedicalReportAdmin(admin.ModelAdmin):
 
-    # Table columns
     list_display = (
-        "id",
         "get_patient_id",
-        "patient_name",
-        "age",
-        "referred_by",
-        "sample_collection_date",
-        "report_date",
+        "get_patient_name",
         "investigation",
+        "billed_item",
         "result",
         "unit",
-        "ref_range",
+        "sample_collection_date",
+        "report_date",
         "created_at",
     )
 
-    # Search functionality
     search_fields = (
         "patient__patient_id",
-        "patient_name",
-        "referred_by",
+        "patient__patient_name",
+        "patient__mobile",
         "investigation",
         "result",
     )
 
-    # Filters
     list_filter = (
         "sample_collection_date",
         "report_date",
-        "investigation",
-        "created_at",
     )
 
-    # Default sorting
-    ordering = (
-        "-report_date",
-        "-id",
-    )
+    readonly_fields = ("created_at",)
 
-    # Read-only fields
-    readonly_fields = (
-        "created_at",
-    )
-
-    # Records per page
-    list_per_page = 25
-
-    # Date hierarchy
     date_hierarchy = "report_date"
 
-    # Display patient ID
-    @admin.display(description="Patient ID", ordering="patient__patient_id")
-    def get_patient_id(self, obj):
-        return obj.patient.patient_id if obj.patient else "-"
+    ordering = ("-id",)
 
+    @admin.display(description="Patient ID")
+    def get_patient_id(self, obj):
+        return obj.patient.patient_id
+
+    @admin.display(description="Patient Name")
+    def get_patient_name(self, obj):
+        return obj.patient.patient_name
 
 
 # =====================================================
-# 1. MEDICINE DETAIL ADMIN
+# LAB TEST MASTER
+# =====================================================
+
+@admin.register(LabTest)
+class LabTestAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "test_name",
+        "test_code",
+        "category",
+        "rate",
+        "status",
+        "created_at",
+    )
+
+    search_fields = (
+        "test_name",
+        "test_code",
+        "category",
+    )
+
+    list_filter = (
+        "category",
+        "status",
+        "created_at",
+    )
+
+    readonly_fields = (
+        "created_at",
+        "updated_at",
+    )
+
+    ordering = ("test_name",)
+
+
+# =====================================================
+# LAB BILL ITEM INLINE
+# =====================================================
+
+class LabBillItemInline(admin.TabularInline):
+
+    model = LabBillItem
+
+    extra = 0
+
+    fields = (
+        "test_name",
+        "test_code",
+        "rate",
+        "quantity",
+        "discount",
+        "total_amount",
+    )
+
+
+# =====================================================
+# LAB BILL
+# =====================================================
+
+@admin.register(LabBill)
+class LabBillAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "bill_number",
+        "get_patient_id",
+        "get_patient_name",
+        "bill_date",
+        "subtotal",
+        "discount",
+        "total_amount",
+        "paid_amount",
+        "due_amount",
+        "payment_status",
+        "payment_mode",
+    )
+
+    search_fields = (
+        "bill_number",
+        "patient__patient_id",
+        "patient__patient_name",
+        "patient__mobile",
+    )
+
+    list_filter = (
+        "payment_status",
+        "payment_mode",
+        "bill_date",
+    )
+
+    readonly_fields = (
+        "bill_number",
+        "created_at",
+        "updated_at",
+    )
+
+    date_hierarchy = "bill_date"
+
+    ordering = ("-id",)
+
+    inlines = [LabBillItemInline]
+
+    @admin.display(description="Patient ID")
+    def get_patient_id(self, obj):
+        return obj.patient.patient_id
+
+    @admin.display(description="Patient Name")
+    def get_patient_name(self, obj):
+        return obj.patient.patient_name
+
+
+# =====================================================
+# MEDICINE DETAIL / STOCK
 # =====================================================
 
 @admin.register(MedicineDetail)
 class MedicineDetailAdmin(admin.ModelAdmin):
 
     list_display = (
-        "id",
         "medicine_code",
         "medicine_name",
+        "generic_name",
         "category_type",
+        "manufacturer",
         "batch_no",
         "expiry_date",
-        "quantity",
         "purchase_rate",
         "selling_rate",
+        "quantity",
+        "minimum_stock",
         "status",
+        "created_by",
     )
 
     search_fields = (
         "medicine_code",
         "medicine_name",
         "generic_name",
-        "batch_no",
         "manufacturer",
+        "batch_no",
+        "supplier_name",
     )
 
     list_filter = (
@@ -316,27 +359,52 @@ class MedicineDetailAdmin(admin.ModelAdmin):
         "updated_at",
     )
 
-    list_per_page = 25
+    date_hierarchy = "created_at"
+
+    ordering = ("medicine_name",)
 
 
 # =====================================================
-# 2. MEDICINE SELL DETAIL ADMIN
+# MEDICINE SALE BILL INLINE
 # =====================================================
 
-@admin.register(MedicineSellDetail)
-class MedicineSellDetailAdmin(admin.ModelAdmin):
+class MedicineSellDetailInline(admin.TabularInline):
 
-    list_display = (
-        "id",
-        "bill_no",
-        "sale_date",
+    model = MedicineSellDetail
+
+    extra = 0
+
+    fields = (
         "medicine",
-        "patient_id",
-        "patient_name",
+        "batch_no",
         "quantity",
         "selling_rate",
         "discount",
+        "gst_percentage",
+        "gst_amount",
         "total_amount",
+    )
+
+    readonly_fields = ()
+
+
+# =====================================================
+# MEDICINE SALE BILL
+# =====================================================
+
+@admin.register(MedicineSaleBill)
+class MedicineSaleBillAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "bill_no",
+        "sale_date",
+        "patient_id",
+        "patient_name",
+        "patient_mobile",
+        "subtotal",
+        "gst_amount",
+        "discount",
+        "grand_total",
         "payment_mode",
         "sold_by",
     )
@@ -346,13 +414,11 @@ class MedicineSellDetailAdmin(admin.ModelAdmin):
         "patient_id",
         "patient_name",
         "patient_mobile",
-        "medicine__medicine_name",
     )
 
     list_filter = (
         "payment_mode",
         "sale_date",
-        "created_at",
     )
 
     readonly_fields = (
@@ -360,27 +426,80 @@ class MedicineSellDetailAdmin(admin.ModelAdmin):
         "created_at",
     )
 
-    list_per_page = 25
+    date_hierarchy = "sale_date"
+
+    ordering = ("-id",)
+
+    inlines = [MedicineSellDetailInline]
 
 
 # =====================================================
-# 3. STAFF DETAIL ADMIN
+# MEDICINE SELL DETAIL
+# =====================================================
+
+@admin.register(MedicineSellDetail)
+class MedicineSellDetailAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "bill_no",
+        "sale_bill",
+        "medicine",
+        "batch_no",
+        "quantity",
+        "selling_rate",
+        "discount",
+        "gst_percentage",
+        "gst_amount",
+        "total_amount",
+        "payment_mode",
+        "sold_by",
+        "sale_date",
+    )
+
+    search_fields = (
+        "bill_no",
+        "sale_bill__bill_no",
+        "medicine__medicine_name",
+        "medicine__medicine_code",
+        "patient_id",
+        "patient_name",
+        "patient_mobile",
+    )
+
+    list_filter = (
+        "payment_mode",
+        "sale_date",
+        "medicine",
+    )
+
+    readonly_fields = (
+        "bill_no",
+        "created_at",
+    )
+
+    date_hierarchy = "sale_date"
+
+    ordering = ("-id",)
+
+
+# =====================================================
+# STAFF DETAIL
 # =====================================================
 
 @admin.register(StaffDetail)
 class StaffDetailAdmin(admin.ModelAdmin):
 
     list_display = (
-        "id",
         "staff_id",
         "full_name",
         "gender",
         "mobile_no",
+        "email",
         "department",
         "designation",
         "joining_date",
-        "employment_type",
         "salary",
+        "employment_type",
         "status",
     )
 
@@ -396,9 +515,9 @@ class StaffDetailAdmin(admin.ModelAdmin):
     list_filter = (
         "gender",
         "department",
-        "designation",
         "employment_type",
         "status",
+        "joining_date",
     )
 
     readonly_fields = (
@@ -407,4 +526,6 @@ class StaffDetailAdmin(admin.ModelAdmin):
         "updated_at",
     )
 
-    list_per_page = 25
+    date_hierarchy = "joining_date"
+
+    ordering = ("-id",)

@@ -12,6 +12,7 @@ from django.db.models import Max
 from pathlib import Path
 from django.db.models import Q
 from decimal import Decimal
+import uuid
 
 # Create your models here.
 
@@ -89,7 +90,17 @@ class UserLoginInfo(models.Model):
 
 ##OPD appointment model##########################
 
+
+from django.db import models, transaction
+from django.utils import timezone
+
+
 class OPDAppointment(models.Model):
+
+    PATIENT_CATEGORY_CHOICES = [
+        ("OPD", "OPD Patient"),
+        ("External", "External Patient"),
+    ]
 
     BOOKING_TYPES = [
         ("Online", "Online"),
@@ -119,47 +130,76 @@ class OPDAppointment(models.Model):
         ("Printed", "Printed"),
     ]
 
-    # Patient Information
+    # Patient Category
+    patient_category = models.CharField(
+        max_length=20,
+        choices=PATIENT_CATEGORY_CHOICES,
+        default="OPD",
+        db_index=True
+    )
+
+    # Common Patient ID
     patient_id = models.CharField(
         max_length=30,
         unique=True,
         null=True,
         blank=True,
-        editable=False
+        editable=False,
+        db_index=True
     )
 
+    # Patient Details
     patient_name = models.CharField(max_length=150)
-    mobile = models.CharField(max_length=15)
 
-    age = models.PositiveSmallIntegerField()
+    patient_address = models.CharField(
+        max_length=300,
+        blank=True
+    )
+
+    mobile = models.CharField(
+        max_length=15,
+        blank=True,
+        db_index=True
+    )
+
+    age = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True
+    )
 
     gender = models.CharField(
         max_length=10,
-        choices=GENDER_CHOICES
+        choices=GENDER_CHOICES,
+        blank=True
     )
 
+    # OPD Details
     problem = models.CharField(
-        max_length=50,
-        choices=TREATMENT_CHOICES
+        max_length=100,
+        choices=TREATMENT_CHOICES,
+        blank=True
     )
 
-    # Appointment Information
     booking_type = models.CharField(
         max_length=10,
         choices=BOOKING_TYPES,
-        default="Online"
+        default="Online",
+        blank=True
     )
 
     token_number = models.CharField(
         max_length=30,
-        unique=True
+        unique=True,
+        null=True,
+        blank=True
     )
 
     token_date = models.DateField(
-        default=timezone.localdate
+        default=timezone.localdate,
+        null=True,
+        blank=True
     )
 
-    # OPD Counter Information
     doctor_name = models.CharField(
         max_length=150,
         blank=True
@@ -176,60 +216,92 @@ class OPDAppointment(models.Model):
         default="Pending"
     )
 
-    # Date and Time
     printed_at = models.DateTimeField(
         null=True,
         blank=True
     )
 
-    created_at = models.DateTimeField(
-        auto_now_add=True
-    )
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "opd_appointments"
         ordering = ["id"]
 
+    def generate_external_patient_id(self):
+        """
+        Call this method ONLY from Lab Billing bill-generation
+        process after creating a new External patient.
+        """
+
+        if self.patient_category != "External":
+            raise ValueError("Only External patients can receive EXT IDs.")
+
+        if self.patient_id:
+            return self.patient_id
+
+        with transaction.atomic():
+            patient = OPDAppointment.objects.select_for_update().get(pk=self.pk)
+
+            if not patient.patient_id:
+                patient.patient_id = f"EXT{patient.pk:06d}"
+                patient.save(update_fields=["patient_id"])
+
+            self.patient_id = patient.patient_id
+
+        return self.patient_id
+
     def __str__(self):
         return (
             f"{self.patient_id or 'New Patient'} - "
-            f"{self.token_number} - {self.patient_name}"
+            f"{self.patient_name}"
         )
 
-
-##Report  model##########################
+#///lAB Medical report/////////////
 
 class PatientMedicalReport(models.Model):
 
-    # Patient Information
+    # Mandatory Patient ForeignKey
     patient = models.ForeignKey(
         OPDAppointment,
         on_delete=models.PROTECT,
         related_name="medical_reports",
         to_field="patient_id"
-    )
+     )
 
-    patient_name = models.CharField(max_length=150)
+    # Report Details
+    billed_item = models.OneToOneField(
+        "LabBillItem",
+        on_delete=models.PROTECT,
+        related_name="medical_report",
+        null=True,
+        blank=True
+        )
 
-    age = models.PositiveSmallIntegerField()
-
-    referred_by = models.CharField(
-        max_length=1500,
+    lab_report_text = models.TextField(
         blank=True
     )
 
-    # Report Information
     sample_collection_date = models.DateField()
 
     report_date = models.DateField()
 
-    investigation = models.CharField(max_length=300)
+    investigation = models.CharField(
+        max_length=300
+    )
 
-    result = models.CharField(max_length=300)
+    result = models.CharField(
+        max_length=300
+    )
 
-    unit = models.CharField(max_length=100, blank=True)
+    unit = models.CharField(
+        max_length=100,
+        blank=True
+    )
 
-    ref_range = models.CharField(max_length=100, blank=True)
+    ref_range = models.CharField(
+        max_length=100,
+        blank=True
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -240,8 +312,154 @@ class PatientMedicalReport(models.Model):
     def __str__(self):
         return (
             f"{self.patient.patient_id} - "
+            f"{self.patient.patient_name} - "
             f"{self.investigation}"
         )
+
+#C LAb test items///
+class LabBillItem(models.Model):
+
+    bill = models.ForeignKey(
+        "LabBill",
+        on_delete=models.CASCADE,
+        related_name="items"
+    )
+
+    test_name = models.CharField(max_length=200)
+
+    test_code = models.CharField(
+        max_length=50,
+        blank=True
+    )
+
+    rate = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    quantity = models.PositiveIntegerField(default=1)
+
+    discount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "lab_bill_items"
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.test_name} - {self.bill.bill_number}"
+
+
+#//lab bill paymnet////
+class LabBill(models.Model):
+
+    PAYMENT_STATUS_CHOICES = [
+        ("Pending", "Pending"),
+        ("Partial", "Partial"),
+        ("Paid", "Paid"),
+    ]
+
+    PAYMENT_MODE_CHOICES = [
+        ("Cash", "Cash"),
+        ("UPI", "UPI"),
+        ("Card", "Card"),
+    ]
+
+    bill_number = models.CharField(
+        max_length=30,
+        unique=True,
+        blank=True,
+        editable=False
+    )
+
+    # OPD / External patient linking
+    patient = models.ForeignKey(
+        "OPDAppointment",
+        to_field="patient_id",
+        on_delete=models.PROTECT,
+        related_name="lab_bills"
+    )
+
+    bill_date = models.DateTimeField(default=timezone.now)
+
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    discount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    paid_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    due_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    payment_status = models.CharField(
+        max_length=20,
+        choices=PAYMENT_STATUS_CHOICES,
+        default="Pending"
+    )
+
+    payment_mode = models.CharField(
+        max_length=30,
+        choices=PAYMENT_MODE_CHOICES,
+        default="Cash"
+    )
+
+    payment_date = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    remarks = models.TextField(blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "lab_bills"
+        ordering = ["-id"]
+
+    def save(self, *args, **kwargs):
+        if not self.bill_number:
+            super().save(*args, **kwargs)
+            self.bill_number = f"UMA-LB-{self.pk:07d}"
+            return super().save(update_fields=["bill_number"])
+
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.bill_number} - {self.patient.patient_name}"
 
 
 
@@ -263,40 +481,15 @@ class MedicineDetail(models.Model):
         blank=True
     )
 
-    category_type = models.CharField(
-    max_length=20,
-    choices=[
-        ("Tablet", "Tablet"),
-        ("Capsule", "Capsule"),
-        ("Syrup", "Syrup"),
-        ("Cream", "Cream"),
-        ("Other", "Other"),
-    ],
-    default="Tablet"
-    )
+    category_type = models.CharField(max_length=20,)
 
-    manufacturer = models.CharField(
-        max_length=150,
-        blank=True
-    )
+    manufacturer = models.CharField(max_length=150,blank=True)
 
     batch_no = models.CharField(max_length=100)
 
     expiry_date = models.DateField()
 
-    unit = models.CharField(
-        max_length=30,
-        choices=[
-        ("PCS", "PCS"),
-        ("Mtr", "Mtr"),
-        ("Kg", "Kg"),
-        ("Pkt", "Pkt"),
-        ("Strip", "Strip"),
-        ("Box", "Box"),
-        ("Other", "Other"),
-    ],
-        default="PCS"
-    )
+    unit = models.CharField(max_length=30,)
 
     purchase_rate = models.DecimalField(
         max_digits=10,
@@ -353,114 +546,6 @@ class MedicineDetail(models.Model):
 # 2. MEDICINE SELL DETAIL
 # =====================================================
 
-class MedicineSellDetail(models.Model):
-
-    bill_no = models.CharField(
-        max_length=10,
-        unique=True,
-        editable=False
-    )
-
-    sale_date = models.DateTimeField(
-        default=timezone.now
-    )
-
-    medicine = models.ForeignKey(
-        MedicineDetail,
-        on_delete=models.PROTECT,
-        related_name="sales"
-    )
-
-    patient_id = models.CharField(
-        max_length=50,
-        blank=True
-    )
-
-    patient_name = models.CharField(
-        max_length=150,
-        blank=True
-    )
-
-    patient_mobile = models.CharField(
-        max_length=15,
-        blank=True
-    )
-
-    batch_no = models.CharField(max_length=100)
-
-    quantity = models.PositiveIntegerField()
-
-    selling_rate = models.DecimalField(
-        max_digits=10,
-        decimal_places=2
-    )
-
-    discount = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        default=0
-    )
-
-    gst_percentage = models.DecimalField(
-        max_digits=5,
-        decimal_places=2,
-        default=18
-    )
-
-    gst_amount = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        default=0
-    )
-
-    total_amount = models.DecimalField(
-        max_digits=12,
-        decimal_places=2
-    )
-
-    payment_mode = models.CharField(
-        max_length=20,
-        choices=[
-            ("Cash", "Cash"),
-            ("UPI", "UPI"),
-            ("Card", "Card"),
-            ("Online", "Online"),
-            ("Credit", "Credit"),
-        ],
-        default="Cash"
-    )
-
-    sold_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
-        related_name="medicine_sales"
-    )
-
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        db_table = "medicine_sell_detail"
-        ordering = ["-id"]
-
-    # AUTO GENERATE BILL NUMBER
-    def save(self, *args, **kwargs):
-
-        if not self.bill_no:
-
-            super().save(*args, **kwargs)
-
-            self.bill_no = f"UMA{self.pk:07d}"
-
-            super().save(update_fields=["bill_no"])
-
-        else:
-            super().save(*args, **kwargs)
-
-    def __str__(self):
-        return f"{self.bill_no} - {self.medicine.medicine_name}"
-
-
-
 class MedicineSaleBill(models.Model):
 
     bill_no = models.CharField(
@@ -473,6 +558,7 @@ class MedicineSaleBill(models.Model):
 
     patient_id = models.CharField(max_length=50, blank=True)
     patient_name = models.CharField(max_length=150, blank=True)
+    patient_address = models.CharField(max_length=300, blank=True)
     patient_mobile = models.CharField(max_length=15, blank=True)
 
     payment_mode = models.CharField(
@@ -518,7 +604,7 @@ class MedicineSaleBill(models.Model):
     def save(self, *args, **kwargs):
         if not self.bill_no:
             super().save(*args, **kwargs)
-            self.bill_no = f"UMA{self.pk:07d}"
+            self.bill_no = f"UMA-MB-{self.pk:07d}"
             super().save(update_fields=["bill_no"])
         else:
             super().save(*args, **kwargs)
@@ -556,6 +642,7 @@ class MedicineSellDetail(models.Model):
 
     patient_id = models.CharField(max_length=50, blank=True)
     patient_name = models.CharField(max_length=150, blank=True)
+    patient_address = models.CharField(max_length=300, blank=True)
     patient_mobile = models.CharField(max_length=15, blank=True)
 
     batch_no = models.CharField(max_length=100)
@@ -639,38 +726,13 @@ class StaffDetail(models.Model):
 
     mobile_no = models.CharField(max_length=15, unique=True)
 
-    email = models.EmailField(
-        blank=True,
-        null=True
-    )
+    email = models.EmailField(blank=True,null=True)
 
     address = models.CharField(max_length=100, blank=True)
 
-    department = models.CharField(
-        max_length=100,
-        choices=[
-            ("Administration", "Administration"),
-            ("OPD", "OPD"),
-            ("Emergency", "Emergency"),
-            ("Pharmacy", "Pharmacy"),
-            ("Laboratory", "Laboratory"),
-            ("Nursing", "Nursing"),
-            ("Accounts", "Accounts"),
-            ("Other", "Other"),
-        ]
-    )
+    department = models.CharField(max_length=100)
 
-    designation = models.CharField(
-        max_length=100,
-        choices=[
-            ("Doctor", "Dcotor"),
-            ("Nurse", "Nurse"),
-            ("Ward Boy", "Ward Boy"),
-            ("Staff", "Staff"),
-            ("Cleaner", "Cleaner"),
-            ("Other", "Other"),
-        ]
-    )
+    designation = models.CharField(max_length=100)
 
 
     qualification = models.CharField(
@@ -717,3 +779,29 @@ class StaffDetail(models.Model):
 
     def __str__(self):
         return f"{self.staff_id} - {self.full_name}"
+
+
+class LabTest(models.Model):
+
+    test_name = models.CharField(max_length=200)
+    test_code = models.CharField(max_length=50, unique=True)
+    category = models.CharField(max_length=100, blank=True)
+
+    rate = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00")
+    )
+
+    description = models.TextField(blank=True)
+    status = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "lab_tests"
+        ordering = ["test_name"]
+
+    def __str__(self):
+        return f"{self.test_name} ({self.test_code})"

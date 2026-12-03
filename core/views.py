@@ -6,7 +6,6 @@ from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
 from django.core.files.base import ContentFile
 from django.utils.decorators import method_decorator
-from core.models import User, UserLoginInfo
 from django.contrib.auth.models import User
 from rest_framework import serializers
 from django.db.models import Sum
@@ -45,7 +44,6 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from django.contrib.auth import get_user_model
 from datetime import datetime
-from .serializers import UserLoginInfoSerializer
 from rest_framework.decorators import api_view
 from rest_framework import status
 from decimal import Decimal, ROUND_HALF_UP
@@ -62,12 +60,27 @@ from django.core.files.images import get_image_dimensions
 from django.views.decorators.http import require_http_methods
 from django.db.models import Q
 from rest_framework.permissions import IsAuthenticated
-from .models import MedicineDetail, MedicineSellDetail,MedicineSaleBill
-from .serializers import (MedicineDetailSerializer, 
+from .models import (MedicineDetail,
+    MedicineSellDetail,
+    MedicineSaleBill,
+    LabTest,
+    OPDAppointment,
+    LabTest,
+    LabBill,
+    LabBillItem,
+    OPDAppointment,PatientMedicalReport,
+    User, UserLoginInfo,
+    )
+
+from .serializers import (MedicineDetailSerializer,
     MedicineCounterSerializer, MedicineSaleSerializer,
      MedicineSaleBillSerializer,
     MedicineSaleSerializer,
-    PatientSerializer
+    PatientSerializer,
+    UserLoginInfoSerializer, 
+    PatientMedicalReportSerializer,
+    PatientSerializer,
+    LabTestSerializer,
     )
 
 User = get_user_model()
@@ -76,33 +89,32 @@ from datetime import datetime
 from django.db import connection, transaction, DatabaseError , IntegrityError
 from django.utils import timezone
 from rest_framework.decorators import (api_view,permission_classes,authentication_classes,)
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from .models import OPDAppointment,PatientMedicalReport
 import threading
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from .permissions import IsAuthorizedHospitalUser
 from django.utils.dateparse import parse_date
 from rest_framework import status
 import logging
-
+from decimal import Decimal, InvalidOperation
 from rest_framework import viewsets, filters
 from rest_framework.permissions import AllowAny
 from rest_framework import viewsets, filters
-from .serializers import PatientSerializer
 logger = logging.getLogger(__name__)
 OPD_TOKEN_LOCK = threading.Lock()
 
 
 
-# -------------------------------------------------
-# COMMON TOKEN GENERATOR
-# Online and Walk-in use the same daily sequence
-# -------------------------------------------------
+
+# =====================================================
+# OPD APPOINTMENT FUNCTIONS
+# Compatible with final OPDAppointment model
+# =====================================================
 
 def create_opd_appointment(data, booking_type):
 
     patient_name = str(data.get("patient_name", "")).strip()
+    patient_address = str(data.get("patient_address", "")).strip()
     mobile = str(data.get("mobile", "")).strip()
     gender = str(data.get("gender", "")).strip()
     problem = str(data.get("problem", "")).strip()
@@ -112,8 +124,8 @@ def create_opd_appointment(data, booking_type):
     except (TypeError, ValueError):
         return None, "Please enter a valid age."
 
-    if not patient_name or not mobile:
-        return None, "Patient name and mobile number are required."
+    if not patient_name:
+        return None, "Patient name is required."
 
     if not mobile.isdigit() or not 10 <= len(mobile) <= 15:
         return None, "Enter a valid mobile number."
@@ -132,7 +144,7 @@ def create_opd_appointment(data, booking_type):
 
     today = timezone.localdate()
     date_code = today.strftime("%Y%m%d")
-    prefix = f"OPD-{date_code}-"
+    prefix = f"UMA-APP-{date_code}-"
     lock_name = f"opd_token_{date_code}"
 
     mysql_lock = False
@@ -140,7 +152,6 @@ def create_opd_appointment(data, booking_type):
 
     try:
 
-        # SQLite lock
         if connection.vendor == "sqlite":
 
             sqlite_lock = OPD_TOKEN_LOCK.acquire(timeout=15)
@@ -148,14 +159,10 @@ def create_opd_appointment(data, booking_type):
             if not sqlite_lock:
                 return None, "Token generation is busy. Please try again."
 
-        # MySQL database lock
         elif connection.vendor == "mysql":
 
             with connection.cursor() as cursor:
-                cursor.execute(
-                    "SELECT GET_LOCK(%s, 15)",
-                    [lock_name]
-                )
+                cursor.execute("SELECT GET_LOCK(%s, 15)", [lock_name])
                 result = cursor.fetchone()
 
             if not result or result[0] != 1:
@@ -165,32 +172,27 @@ def create_opd_appointment(data, booking_type):
 
         with transaction.atomic():
 
-            existing_tokens = (
-                OPDAppointment.objects
-                .filter(
-                    token_date=today,
-                    token_number__startswith=prefix
-                )
-                .values_list("token_number", flat=True)
-            )
+            existing_tokens = OPDAppointment.objects.filter(
+                token_date=today,
+                token_number__startswith=prefix
+            ).values_list("token_number", flat=True)
 
             valid_numbers = []
 
             for existing_token in existing_tokens:
                 try:
-                    number = int(
-                        existing_token.rsplit("-", 1)[-1]
-                    )
+                    number = int(existing_token.rsplit("-", 1)[-1])
                     valid_numbers.append(number)
                 except (ValueError, TypeError, AttributeError):
                     continue
 
             next_number = max(valid_numbers, default=0) + 1
-
             token_number = f"{prefix}{next_number:04d}"
 
             appointment = OPDAppointment.objects.create(
+                patient_category="OPD",
                 patient_name=patient_name,
+                patient_address=patient_address,
                 mobile=mobile,
                 age=age,
                 gender=gender,
@@ -204,7 +206,7 @@ def create_opd_appointment(data, booking_type):
 
     except (DatabaseError, ValueError, IntegrityError) as e:
 
-        print("OPD TOKEN ERROR:", repr(e))
+        logger.exception("OPD TOKEN ERROR")
 
         return None, "Unable to generate token. Please try again."
 
@@ -213,15 +215,40 @@ def create_opd_appointment(data, booking_type):
         if mysql_lock:
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        "SELECT RELEASE_LOCK(%s)",
-                        [lock_name]
-                    )
+                    cursor.execute("SELECT RELEASE_LOCK(%s)", [lock_name])
             except DatabaseError:
                 pass
 
         if sqlite_lock:
             OPD_TOKEN_LOCK.release()
+
+
+def opd_appointment_response(appointment):
+
+    return {
+        "id": appointment.id,
+        "patient_id": appointment.patient_id,
+        "patient_category": appointment.patient_category,
+        "patient_name": appointment.patient_name,
+        "patient_address": appointment.patient_address,
+        "mobile": appointment.mobile,
+        "age": appointment.age,
+        "gender": appointment.gender,
+        "problem": appointment.problem,
+        "booking_type": appointment.booking_type,
+        "token_number": appointment.token_number,
+        "token_date": (
+            str(appointment.token_date)
+            if appointment.token_date else None
+        ),
+        "doctor_name": appointment.doctor_name,
+        "room_number": appointment.room_number,
+        "status": appointment.status,
+        "printed_at": (
+            appointment.printed_at.isoformat()
+            if appointment.printed_at else None
+        ),
+    }
 
 
 # -------------------------------------------------
@@ -247,19 +274,7 @@ def book_opd_appointment(request):
 
     return Response({
         "message": "Appointment booked successfully.",
-        "appointment": {
-            "id": appointment.id,
-            "patient_id": appointment.patient_id,
-            "patient_name": appointment.patient_name,
-            "mobile": appointment.mobile,
-            "age": appointment.age,
-            "gender": appointment.gender,
-            "problem": appointment.problem,
-            "token_number": appointment.token_number,
-            "token_date": str(appointment.token_date),
-            "booking_type": appointment.booking_type,
-            "status": appointment.status,
-        }
+        "appointment": opd_appointment_response(appointment)
     }, status=status.HTTP_201_CREATED)
 
 
@@ -272,39 +287,25 @@ def book_opd_appointment(request):
 @permission_classes([IsAuthorizedHospitalUser])
 def walkin_opd_appointment(request):
 
-    appointment, error_message = create_opd_appointment(
+    appointment, error = create_opd_appointment(
         request.data,
         "Walk-in"
     )
 
-    if error_message:
+    if error:
         return Response(
-            {"detail": error_message},
+            {"error": error},
             status=status.HTTP_400_BAD_REQUEST
         )
 
     return Response({
-        "message": "Walk-in patient registered successfully.",
-        "appointment": {
-            "id": appointment.id,
-            "patient_id": appointment.patient_id,
-            "patient_name": appointment.patient_name,
-            "mobile": appointment.mobile,
-            "age": appointment.age,
-            "gender": appointment.gender,
-            "problem": appointment.problem,
-            "booking_type": appointment.booking_type,
-            "token_number": appointment.token_number,
-            "token_date": str(appointment.token_date),
-            "doctor_name": appointment.doctor_name,
-            "room_number": appointment.room_number,
-            "status": appointment.status,
-        }
+        "message": "Walk-in OPD patient registered successfully.",
+        "appointment": opd_appointment_response(appointment)
     }, status=status.HTTP_201_CREATED)
 
 
 # -------------------------------------------------
-# STAFF OPD MANAGEMENT AND PRINTING
+# PRINT OPD SLIP
 # POST /api/opd/print/<appointment_id>/
 # -------------------------------------------------
 
@@ -333,26 +334,23 @@ def print_opd_slip(request, appointment_id):
         )
 
     try:
-
         with transaction.atomic():
 
             appointment = get_object_or_404(
                 OPDAppointment.objects.select_for_update(),
-                id=appointment_id
+                id=appointment_id,
+                patient_category="OPD"
             )
 
-            # Generate Patient ID only once
+            # Generate OPD Patient ID only once.
+            # External IDs are generated only by Lab Billing.
             if not appointment.patient_id:
-
                 appointment.patient_id = (
-                    f"PAT-{uuid.uuid4().hex[:12].upper()}"
+                    f"UMA-OPD-{uuid.uuid4().hex[:9].upper()}"
                 )
 
-            # Assign doctor and room
             appointment.doctor_name = doctor_name
             appointment.room_number = room_number
-
-            # Update print status
             appointment.status = "Printed"
             appointment.printed_at = timezone.now()
 
@@ -368,28 +366,12 @@ def print_opd_slip(request, appointment_id):
 
         return Response({
             "message": "OPD slip prepared successfully.",
-            "appointment": {
-                "id": appointment.id,
-                "patient_id": appointment.patient_id,
-                "patient_name": appointment.patient_name,
-                "mobile": appointment.mobile,
-                "age": appointment.age,
-                "gender": appointment.gender,
-                "problem": appointment.problem,
-                "booking_type": appointment.booking_type,
-                "token_number": appointment.token_number,
-                "token_date": str(appointment.token_date),
-                "doctor_name": appointment.doctor_name,
-                "room_number": appointment.room_number,
-                "status": appointment.status,
-                "printed_at": appointment.printed_at,
-            },
+            "appointment": opd_appointment_response(appointment),
             "opd_fee": 100,
         }, status=status.HTTP_200_OK)
 
-    except IntegrityError as e:
-
-        print("PATIENT ID ERROR:", repr(e))
+    except IntegrityError:
+        logger.exception("OPD PATIENT ID ERROR")
 
         return Response(
             {"detail": "Unable to generate Patient ID. Please try again."},
@@ -409,31 +391,18 @@ def opd_appointment_list(request):
     today = timezone.localdate()
 
     appointments = OPDAppointment.objects.filter(
+        patient_category="OPD",
         token_date=today
     ).order_by("id")
 
-    data = []
-
-    for item in appointments:
-
-        data.append({
-            "id": item.id,
-            "patient_id": item.patient_id,
-            "patient_name": item.patient_name,
-            "mobile": item.mobile,
-            "age": item.age,
-            "gender": item.gender,
-            "problem": item.problem,
-            "booking_type": item.booking_type,
-            "token_number": item.token_number,
-            "token_date": str(item.token_date),
-            "doctor_name": item.doctor_name,
-            "room_number": item.room_number,
-            "status": item.status,
-            "printed_at": item.printed_at,
-        })
+    data = [
+        opd_appointment_response(item)
+        for item in appointments
+    ]
 
     return Response(data, status=status.HTTP_200_OK)
+
+
 
 
 # ==========================================
@@ -477,7 +446,7 @@ class Signup(View):
             <html>
             <body>
             <h1 style='color:red'>
-            PATEL JAN KALYAN SEVA SAMITI
+            UMA HEALTHCARE HOSPITAL PVT. LTD.
             </h1>
 
             <hr>
@@ -493,7 +462,7 @@ class Signup(View):
 
             Visit :
             <span style='color:red'>
-            https://pjkss.pythonanywhere.com/admin/login/?next=/admin/login
+            https://dhirajpatel.pythonanywhere.com/admin/login/?next=/admin/login
             </span>
 
             <br><br>
@@ -517,7 +486,7 @@ class Signup(View):
 
             msg = MIMEMultipart()
 
-            msg['From'] = "PJKSS ADMIN"
+            msg['From'] = "UMA HEALTHCARE ADMIN"
             msg['To'] = "dhirajpatel08@gmail.com"
             msg['Subject'] = "New Registration"
 
@@ -538,7 +507,7 @@ class Signup(View):
             <body>
 
             <h1 style='color:red'>
-            PATEL JAN KALYAN SEVA SAMITI
+            UMA HEALTHCARE HOSPITAL PVT. LTD.
             </h1>
 
             <hr>
@@ -554,7 +523,7 @@ class Signup(View):
 
             Visit :
             <span style='color:red'>
-            https://pjkss.com/login
+            https://umahealthcare.in/login
             </span>
 
             <br><br>
@@ -579,7 +548,7 @@ class Signup(View):
 
             msg = MIMEMultipart()
 
-            msg['From'] = "PJKSS ADMIN"
+            msg['From'] = "UMA HEALTHCARE ADMIN"
             msg['To'] = email
             msg['Subject'] = "Registration Successful"
 
@@ -641,7 +610,7 @@ def sendmail(email, otp):
         <body>
 
         <h1 style='color:red'>
-        PATEL JAN KALYAN SEVA SAMITI
+        UMA HEALTHCARE HOSPITAL PVT. LTD.
         </h1>
 
         <hr>
@@ -683,7 +652,7 @@ def sendmail(email, otp):
 
         msg = MIMEMultipart()
 
-        msg['From'] = "PJKSS ADMIN"
+        msg['From'] = "UMA HEALTHCARE ADMIN"
         msg['To'] = email
         msg['Subject'] = "Registration OTP"
 
@@ -1001,7 +970,7 @@ class PasswordResetAPIView(APIView):
             token = default_token_generator.make_token(user)
 
             reset_link = (
-                f"http://pjkss.com/"
+                f"http://umahealthcare.in/"
                 f"reset-password/{uid}/{token}/"
             )
 
@@ -1091,168 +1060,7 @@ class ChangePasswordAPIView(APIView):
             })
 
 
-
-@api_view(["GET"])
-@permission_classes([IsAuthorizedHospitalUser])
-def lab_patient_reports(request):
-    """
-    Search patient by Patient ID and return patient details
-    with all previously saved medical reports.
-    """
-    patient_id = request.query_params.get("patient_id", "").strip()
-
-    if not patient_id:
-        return Response(
-            {"error": "Please enter Patient ID."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    patient = OPDAppointment.objects.filter(
-        patient_id__iexact=patient_id
-    ).first()
-
-    if not patient:
-        return Response(
-            {"error": "Patient not found. Please check Patient ID."},
-            status=status.HTTP_404_NOT_FOUND
-        )
-
-    reports = PatientMedicalReport.objects.filter(
-        patient=patient
-    ).order_by("-report_date", "-id")
-
-    report_data = [
-        {
-            "id": report.id,
-            "patient_id": report.patient.patient_id,
-            "patient_name": report.patient_name,
-            "age": report.age,
-            "referred_by": report.referred_by,
-            "sample_collection_date": report.sample_collection_date,
-            "report_date": report.report_date,
-            "investigation": report.investigation,
-            "result": report.result,
-            "unit": report.unit,
-            "ref_range": report.ref_range,
-        }
-        for report in reports
-    ]
-
-    return Response({
-        "patient": {
-            "patient_id": patient.patient_id,
-            "patient_name": patient.patient_name,
-            "age": patient.age,
-            "mobile": patient.mobile,
-            "doctor_name": patient.doctor_name,
-            "room_number": patient.room_number,
-        },
-        "reports": report_data
-    }, status=status.HTTP_200_OK)
-
-
-@api_view(["POST"])
-@permission_classes([IsAuthorizedHospitalUser])
-def create_lab_report(request):
-    """
-    Save a new medical investigation/report for an existing patient.
-    No Django authentication or role checking is applied.
-    """
-    patient_id = str(request.data.get("patient_id", "")).strip()
-
-    if not patient_id:
-        return Response(
-            {"error": "Patient ID is required."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    patient = OPDAppointment.objects.filter(
-        patient_id__iexact=patient_id
-    ).first()
-
-    if not patient:
-        return Response(
-            {"error": "Patient not found. Please check Patient ID."},
-            status=status.HTTP_404_NOT_FOUND
-        )
-
-    sample_collection_date = parse_date(
-        str(request.data.get("sample_collection_date", "")).strip()
-    )
-    report_date = parse_date(
-        str(request.data.get("report_date", "")).strip()
-    )
-
-    investigation = str(request.data.get("investigation", "")).strip()
-    result = str(request.data.get("result", "")).strip()
-
-    referred_by = str(request.data.get("referred_by", "")).strip()
-    unit = str(request.data.get("unit", "")).strip()
-    ref_range = str(request.data.get("ref_range", "")).strip()
-
-    if not sample_collection_date:
-        return Response(
-            {"error": "Valid Sample Collection Date is required."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    if not report_date:
-        return Response(
-            {"error": "Valid Report Date is required."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    if report_date < sample_collection_date:
-        return Response(
-            {"error": "Report Date cannot be before Sample Collection Date."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    if not investigation:
-        return Response(
-            {"error": "Investigation is required."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    if not result:
-        return Response(
-            {"error": "Result is required."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    report = PatientMedicalReport.objects.create(
-        patient=patient,
-        patient_name=patient.patient_name,
-        age=patient.age,
-        referred_by=referred_by,
-        sample_collection_date=sample_collection_date,
-        report_date=report_date,
-        investigation=investigation,
-        result=result,
-        unit=unit,
-        ref_range=ref_range,
-    )
-
-    return Response({
-        "message": "Medical report saved successfully.",
-        "report": {
-            "id": report.id,
-            "patient_id": patient.patient_id,
-            "patient_name": report.patient_name,
-            "age": report.age,
-            "referred_by": report.referred_by,
-            "sample_collection_date": report.sample_collection_date,
-            "report_date": report.report_date,
-            "investigation": report.investigation,
-            "result": report.result,
-            "unit": report.unit,
-            "ref_range": report.ref_range,
-        }
-    }, status=status.HTTP_201_CREATED)
-
-
-
-
+# medecine entry///////////
 
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthorizedHospitalUser])
@@ -1263,14 +1071,64 @@ def medicine_newentry(request):
         serializer = MedicineDetailSerializer(medicines, many=True)
         return Response(serializer.data)
 
-    elif request.method == 'POST':
-        serializer = MedicineDetailSerializer(data=request.data)
+    if request.method == 'POST':
+
+        data = request.data.copy()
+
+        # Validate medicine code
+        medicine_code = str(data.get('medicine_code', '')).strip()
+
+        if MedicineDetail.objects.filter(
+            medicine_code=medicine_code
+        ).exists():
+            return Response({
+                'medicine_code': [
+                    f'Medicine code {medicine_code} already exists.'
+                ]
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Validate selling rate
+        raw_rate = data.get('selling_rate', 0)
+
+        try:
+            selling_rate = Decimal(
+                str(raw_rate).strip().replace(',', '')
+            )
+
+            if not selling_rate.is_finite():
+                raise InvalidOperation
+
+            if selling_rate < 0 or selling_rate >= Decimal('100000000'):
+                return Response({
+                    'selling_rate': [
+                        'Selling rate must be between 0 and 99999999.99.'
+                    ]
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+            data['selling_rate'] = selling_rate.quantize(
+                Decimal('0.01')
+            )
+
+        except (InvalidOperation, ValueError, TypeError):
+            return Response({
+                'selling_rate': [
+                    f'Invalid selling rate: {raw_rate}'
+                ]
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = MedicineDetailSerializer(data=data)
 
         if serializer.is_valid():
             serializer.save(created_by=request.user)
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
+            return Response(
+                serializer.data,
+                status=status.HTTP_201_CREATED
+            )
 
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
 
 @api_view(['GET', 'PUT', 'PATCH', 'DELETE'])
@@ -1463,8 +1321,6 @@ def medicine_counter(request):
         )
 
 
-
-
 class MedicineSaleBillViewSet(viewsets.ModelViewSet):
 
     serializer_class = MedicineSaleBillSerializer
@@ -1544,14 +1400,1131 @@ class PatientViewSet(viewsets.ModelViewSet):
 
     queryset = OPDAppointment.objects.all().order_by("-id")
     serializer_class = PatientSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthorizedHospitalUser]
 
     filter_backends = [filters.SearchFilter]
 
     search_fields = [
         "patient_id",
         "patient_name",
+        "patient_address",
         "age",
         "doctor_name",
         "mobile",
     ]
+
+
+
+# =====================================================
+# LAB PATIENT SEARCH
+# GET /api/lab/patient-search/?search=keyword&category=OPD
+# =====================================================
+@api_view(["GET"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_patient_search(request):
+
+    search = request.GET.get("search", "").strip()
+    category = request.GET.get("category", "").strip()
+
+    # Minimum 2 characters
+    if len(search) < 2:
+        return Response([], status=status.HTTP_200_OK)
+
+    # Search directly from Patient Database
+    patients = OPDAppointment.objects.all()
+
+    # Category filter
+    if category:
+        patients = patients.filter(
+            patient_category__iexact=category
+        )
+
+    # Search by Patient ID, Name or Mobile
+    patients = patients.filter(
+        Q(patient_id__icontains=search) |
+        Q(patient_name__icontains=search) |
+        Q(mobile__icontains=search)
+    ).order_by("-id")[:20]
+
+    data = []
+
+    for patient in patients:
+
+        data.append({
+            "patient_id": patient.patient_id,
+            "patient_name": patient.patient_name,
+            "patient_category": patient.patient_category,
+            "age": patient.age,
+            "gender": patient.gender,
+            "mobile": patient.mobile,
+            "patient_address": patient.patient_address,
+            "problem": patient.problem,
+            "doctor_name": patient.doctor_name,
+        })
+
+    return Response(data, status=status.HTTP_200_OK)
+
+
+# ============================================================
+# 2. PATIENT REPORT HISTORY + PENDING BILL TESTS
+# GET /api/lab/patient-reports/?patient_id=...
+# ============================================================
+
+@api_view(["GET"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_patient_reports(request):
+
+    patient_id = request.GET.get("patient_id", "").strip()
+
+    if not patient_id:
+        return Response(
+            {"error": "Patient ID is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    patient = OPDAppointment.objects.filter(
+        patient_id=patient_id
+    ).first()
+
+    if not patient:
+        return Response(
+            {"error": "Patient not found."},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    # Already reported test IDs
+    reported_item_ids = PatientMedicalReport.objects.filter(
+        billed_item__isnull=False
+    ).values_list("billed_item_id", flat=True)
+
+    # Only pending tests from this patient's paid bills
+    bill_items = LabBillItem.objects.filter(
+        bill__patient_id=patient_id,
+        bill__payment_status="Paid"
+    ).exclude(
+        id__in=reported_item_ids
+    ).select_related(
+        "bill"
+    ).order_by(
+        "bill__id", "id"
+    )
+
+    billed_tests = []
+
+    for item in bill_items:
+        billed_tests.append({
+            "id": item.id,
+            "billed_item_id": item.id,
+            "bill_id": item.bill.id,
+            "bill_number": item.bill.bill_number,
+            "test_name": item.test_name,
+            "test_code": item.test_code,
+            "rate": str(item.rate),
+            "quantity": item.quantity,
+        })
+
+    # Existing report history
+    reports = PatientMedicalReport.objects.filter(
+        patient=patient
+    ).select_related(
+        "billed_item",
+        "billed_item__bill"
+    ).order_by("-report_date", "-id")
+
+    report_data = []
+
+    for report in reports:
+        bill_number = None
+
+        if report.billed_item_id:
+            bill_number = report.billed_item.bill.bill_number
+
+        report_data.append({
+            "id": report.id,
+            "billed_item_id": report.billed_item_id,
+            "bill_number": bill_number,
+            "investigation": report.investigation,
+            "result": report.result,
+            "unit": report.unit,
+            "ref_range": report.ref_range,
+            "lab_report_text": report.lab_report_text,
+            "sample_collection_date": (
+                report.sample_collection_date.isoformat()
+            ),
+            "report_date": report.report_date.isoformat(),
+            "created_at": report.created_at,
+        })
+
+    return Response({
+        "patient": {
+            "patient_id": patient.patient_id,
+            "patient_name": patient.patient_name,
+            "patient_category": patient.patient_category,
+            "age": patient.age,
+            "gender": patient.gender,
+            "mobile": patient.mobile,
+            "patient_address": patient.patient_address,
+            "problem": patient.problem,
+        },
+        "billed_tests": billed_tests,
+        "reports": report_data,
+    }, status=status.HTTP_200_OK)
+
+
+# ============================================================
+# 3. CREATE LAB REPORT
+# POST /api/lab/create-report/
+# ============================================================
+
+@api_view(["POST"])
+@permission_classes([IsAuthorizedHospitalUser])
+def create_lab_report(request):
+
+    patient_id = str(
+        request.data.get("patient_id", "")
+    ).strip()
+
+    billed_item_id = request.data.get("billed_item_id")
+
+    sample_collection_date = parse_date(
+        str(request.data.get("sample_collection_date", ""))
+    )
+
+    report_date = parse_date(
+        str(request.data.get("report_date", ""))
+    )
+
+    result = str(
+        request.data.get("result", "")
+    ).strip()
+
+    unit = str(
+        request.data.get("unit", "")
+    ).strip()
+
+    ref_range = str(
+        request.data.get("ref_range", "")
+    ).strip()
+
+    lab_report_text = str(
+        request.data.get("lab_report_text", "")
+    ).strip()
+
+    # ---------------- VALIDATION ----------------
+
+    if not patient_id:
+        return Response(
+            {"error": "Patient ID is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not billed_item_id:
+        return Response(
+            {"error": "Please select a billed lab test."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not sample_collection_date or not report_date:
+        return Response(
+            {"error": "Valid sample collection date and report date are required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if report_date < sample_collection_date:
+        return Response(
+            {"error": "Report date cannot be earlier than sample collection date."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not result:
+        return Response(
+            {"error": "Test result is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    patient = OPDAppointment.objects.filter(
+        patient_id=patient_id
+    ).first()
+
+    if not patient:
+        return Response(
+            {"error": "Patient not found."},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    # ---------------- SAVE REPORT ----------------
+
+    try:
+        with transaction.atomic():
+
+            # Lock the selected test row to prevent simultaneous duplicate reports
+            billed_item = LabBillItem.objects.select_for_update().filter(
+                id=billed_item_id,
+                bill__patient_id=patient_id,
+                bill__payment_status="Paid"
+            ).select_related(
+                "bill"
+            ).first()
+
+            if not billed_item:
+                return Response(
+                    {
+                        "error": (
+                            "This test does not belong to this patient's "
+                            "paid lab bill, or it is unavailable."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            # Check whether this exact bill test already has a report
+            if PatientMedicalReport.objects.filter(
+                billed_item=billed_item
+            ).exists():
+
+                return Response(
+                    {
+                        "error": (
+                            "Report for this test and bill number "
+                            "has already been generated."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT
+                )
+
+            report = PatientMedicalReport.objects.create(
+                patient=patient,
+                billed_item=billed_item,
+                lab_report_text=lab_report_text,
+                sample_collection_date=sample_collection_date,
+                report_date=report_date,
+                investigation=billed_item.test_name,
+                result=result,
+                unit=unit,
+                ref_range=ref_range
+            )
+
+        return Response(
+            {
+                "message": "Medical report saved successfully.",
+                "report_id": report.id,
+                "bill_number": billed_item.bill.bill_number,
+                "investigation": billed_item.test_name,
+                "billed_item_id": billed_item.id,
+            },
+            status=status.HTTP_201_CREATED
+        )
+
+    except IntegrityError:
+        return Response(
+            {
+                "error": (
+                    "A report for this bill test already exists. "
+                    "Please refresh the patient details."
+                )
+            },
+            status=status.HTTP_409_CONFLICT
+        )
+
+    except Exception as e:
+        print("LAB REPORT CREATE ERROR:", str(e))
+
+        return Response(
+            {"error": "Unable to save medical report."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+
+
+
+
+# =====================================================
+# CREATE LAB REPORT API
+# POST /api/lab/create-report/
+# =====================================================
+
+@api_view(["POST"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_create_report(request):
+
+    patient_type = str(
+        request.data.get("patient_type", "OPD")
+    ).strip().lower()
+
+    # -------------------------------------------------
+    # VALIDATE PATIENT TYPE
+    # -------------------------------------------------
+
+    if patient_type not in ["opd", "external"]:
+        return Response({
+            "error": "Invalid patient type."
+        }, status=status.HTTP_400_BAD_REQUEST)
+
+    # -------------------------------------------------
+    # COPY REQUEST DATA
+    # -------------------------------------------------
+
+    report_data = request.data.copy()
+
+    if patient_type == "opd":
+
+        patient_id = str(
+            request.data.get("patient_id", "")
+        ).strip()
+
+        if not patient_id:
+            return Response({
+                "error": "Patient ID is required for OPD patient."
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            patient = OPDAppointment.objects.get(
+                patient_id=patient_id
+            )
+        except OPDAppointment.DoesNotExist:
+            return Response({
+                "error": "Patient not found. Please check Patient ID."
+            }, status=status.HTTP_404_NOT_FOUND)
+
+        report_data["patient_type"] = "OPD"
+
+    else:
+        # External / Walk-in patient
+        # No OPD Patient ID or lookup is required.
+
+        patient = None
+        report_data["patient_type"] = "External"
+
+        # Ensure patient ID is not passed to the serializer
+        report_data["patient"] = None
+
+    # -------------------------------------------------
+    # SERIALIZER VALIDATION
+    # -------------------------------------------------
+
+    serializer = PatientMedicalReportSerializer(
+        data=report_data
+    )
+
+    if not serializer.is_valid():
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    data = serializer.validated_data
+
+    # -------------------------------------------------
+    # DUPLICATE VALIDATION
+    # -------------------------------------------------
+
+    duplicate_query = PatientMedicalReport.objects.filter(
+        sample_collection_date=data["sample_collection_date"],
+        investigation__iexact=data["investigation"]
+    )
+
+    if patient_type == "opd":
+
+        duplicate_query = duplicate_query.filter(
+            patient=patient,
+            patient_type="OPD"
+        )
+
+    else:
+
+        duplicate_query = duplicate_query.filter(
+            patient__isnull=True,
+            patient_type="External",
+            patient_name__iexact=data.get("patient_name", ""),
+            mobile_no=data.get("mobile_no", "")
+        )
+
+    if duplicate_query.exists():
+        return Response({
+            "error": (
+                "This investigation report already exists "
+                "for this patient and sample date."
+            )
+        }, status=status.HTTP_400_BAD_REQUEST)
+
+    # -------------------------------------------------
+    # SAVE REPORT
+    # -------------------------------------------------
+
+    report = serializer.save(
+        patient=patient,
+        patient_type="OPD" if patient_type == "opd" else "External"
+    )
+
+    return Response({
+        "message": "Medical report saved successfully.",
+        "report": PatientMedicalReportSerializer(report).data
+    }, status=status.HTTP_201_CREATED)
+
+
+
+# =====================================================
+# CREATE LAB REPORT API
+# POST /api/lab/create-report/
+# =====================================================
+
+@api_view(["POST"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_create_report(request):
+
+    patient_id = str(
+        request.data.get("patient_id", "")
+    ).strip()
+
+    if not patient_id:
+        return Response(
+            {"error": "Patient ID is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    patient = OPDAppointment.objects.filter(
+        patient_id__iexact=patient_id
+    ).first()
+
+    if not patient:
+        return Response(
+            {"error": "Patient not found. Please check Patient ID."},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    sample_collection_date = parse_date(
+        str(request.data.get("sample_collection_date", "")).strip()
+    )
+
+    report_date = parse_date(
+        str(request.data.get("report_date", "")).strip()
+    )
+
+    investigation = str(
+        request.data.get("investigation", "")
+    ).strip()
+
+    result = str(
+        request.data.get("result", "")
+    ).strip()
+
+    unit = str(
+        request.data.get("unit", "")
+    ).strip()
+
+    ref_range = str(
+        request.data.get("ref_range", "")
+    ).strip()
+
+    lab_report_text = str(
+        request.data.get("lab_report_text", "")
+    ).strip()
+
+    if not sample_collection_date:
+        return Response(
+            {"error": "Valid Sample Collection Date is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not report_date:
+        return Response(
+            {"error": "Valid Report Date is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if report_date < sample_collection_date:
+        return Response(
+            {"error": "Report Date cannot be before Sample Collection Date."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not investigation:
+        return Response(
+            {"error": "Investigation is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not result:
+        return Response(
+            {"error": "Result is required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # Prevent duplicate investigation for the same patient
+    # on the same sample collection date.
+    duplicate_exists = PatientMedicalReport.objects.filter(
+        patient=patient,
+        sample_collection_date=sample_collection_date,
+        investigation__iexact=investigation
+    ).exists()
+
+    if duplicate_exists:
+        return Response(
+            {
+                "error": (
+                    "This investigation report already exists "
+                    "for this patient and sample date."
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    report = PatientMedicalReport.objects.create(
+        patient=patient,
+        lab_report_text=lab_report_text,
+        sample_collection_date=sample_collection_date,
+        report_date=report_date,
+        investigation=investigation,
+        result=result,
+        unit=unit,
+        ref_range=ref_range,
+    )
+
+    return Response({
+        "message": "Medical report saved successfully.",
+        "report": {
+            "id": report.id,
+            "patient_id": patient.patient_id,
+            "patient_category": patient.patient_category,
+            "patient_name": patient.patient_name,
+            "patient_address": patient.patient_address,
+            "mobile": patient.mobile,
+            "age": patient.age,
+            "gender": patient.gender,
+            "lab_report_text": report.lab_report_text,
+            "sample_collection_date": str(
+                report.sample_collection_date
+            ),
+            "report_date": str(report.report_date),
+            "investigation": report.investigation,
+            "result": report.result,
+            "unit": report.unit,
+            "ref_range": report.ref_range,
+        }
+    }, status=status.HTTP_201_CREATED)
+
+
+# =====================================================
+# LAB TEST MASTER
+# GET /api/lab/tests/
+# =====================================================
+
+@api_view(["GET"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_test_list(request):
+
+    tests = LabTest.objects.filter(
+        is_active=True
+    ).order_by("test_name")
+
+    data = []
+
+    for test in tests:
+        data.append({
+            "id": test.id,
+            "test_name": test.test_name,
+            "test_code": test.test_code,
+            "category": test.category,
+            "rate": str(test.rate),
+        })
+
+    return Response(data, status=status.HTTP_200_OK)
+
+
+# ==========================================================
+# CREATE LAB BILL API
+# POST /api/lab/create-bill/
+# ==========================================================
+
+@api_view(["POST"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_create_bill(request):
+
+    try:
+        data = request.data
+
+        # --------------------------------------------------
+        # 1. BASIC INPUT
+        # --------------------------------------------------
+
+        patient_category = str(
+            data.get("patient_category", "OPD")
+        ).strip()
+
+        patient_id = str(
+            data.get("patient_id", "")
+        ).strip()
+
+        patient_name = str(
+            data.get("patient_name", "")
+        ).strip()
+
+        patient_address = str(
+            data.get("patient_address", "")
+        ).strip()
+
+        mobile = str(
+            data.get("mobile", "")
+        ).strip()
+
+        age = data.get("age")
+        gender = str(data.get("gender", "")).strip()
+
+        items = data.get("items", [])
+
+        if patient_category not in ["OPD", "External"]:
+            return Response(
+                {"error": "Invalid patient category."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not isinstance(items, list) or not items:
+            return Response(
+                {"error": "Please select at least one lab test."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # --------------------------------------------------
+        # 2. DECIMAL CONVERSION
+        # --------------------------------------------------
+
+        def to_decimal(value, field_name):
+
+            try:
+                amount = Decimal(str(value or "0"))
+
+                if not amount.is_finite():
+                    raise InvalidOperation
+
+                if amount < 0:
+                    raise ValueError
+
+                return amount.quantize(Decimal("0.01"))
+
+            except (InvalidOperation, ValueError, TypeError):
+                raise ValueError(
+                    f"Invalid amount for {field_name}."
+                )
+
+        # --------------------------------------------------
+        # 3. DATABASE TRANSACTION
+        # --------------------------------------------------
+
+        with transaction.atomic():
+
+            patient = None
+
+            # ==============================================
+            # 3A. EXISTING OPD / EXTERNAL PATIENT
+            # ==============================================
+
+            if patient_id:
+
+                patient = (
+                    OPDAppointment.objects
+                    .select_for_update()
+                    .filter(
+                        patient_id__iexact=patient_id,
+                        patient_category=patient_category
+                    )
+                    .first()
+                )
+
+                if not patient:
+                    return Response(
+                        {
+                            "error": "Patient not found. Please check Patient ID."
+                        },
+                        status=status.HTTP_404_NOT_FOUND
+                    )
+
+            # ==============================================
+            # 3B. NEW WALK-IN / EXTERNAL PATIENT
+            # ==============================================
+
+            else:
+
+                if patient_category != "External":
+                    return Response(
+                        {
+                            "error": "Patient ID is required for OPD patients."
+                        },
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+                if not patient_name:
+                    return Response(
+                        {
+                            "error": "Patient name is required."
+                        },
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+                # Create new external patient
+                patient = OPDAppointment.objects.create(
+                    patient_category="External",
+                    patient_name=patient_name,
+                    patient_address=patient_address,
+                    mobile=mobile,
+                    age=age if age not in [None, ""] else None,
+                    gender=gender,
+                    booking_type="Walk-in",
+                )
+
+                # Generate External Patient ID
+                patient.generate_external_patient_id()
+
+                patient.refresh_from_db()
+
+                if not patient.patient_id:
+                    raise ValueError(
+                        "External Patient ID could not be generated."
+                    )
+
+            # ==============================================
+            # 4. PREPARE LAB TEST ITEMS
+            # ==============================================
+
+            prepared_items = []
+
+            subtotal = Decimal("0.00")
+            item_discount_total = Decimal("0.00")
+
+            for item in items:
+
+                test_id = item.get("test_id")
+
+                if not test_id:
+                    raise ValueError(
+                        "Test ID is missing in selected items."
+                    )
+
+                # IMPORTANT:
+                # LabTest model has status field, not is_active.
+                test = LabTest.objects.filter(
+                    id=test_id,
+                    status=True
+                ).first()
+
+                if not test:
+                    raise ValueError(
+                        f"Lab test not found or inactive. Test ID: {test_id}"
+                    )
+
+                quantity = int(item.get("quantity", 1))
+
+                if quantity <= 0:
+                    raise ValueError(
+                        f"Invalid quantity for {test.test_name}."
+                    )
+
+                rate = to_decimal(
+                    test.rate,
+                    "test rate"
+                )
+
+                item_discount = to_decimal(
+                    item.get("discount", 0),
+                    "item discount"
+                )
+
+                gross_amount = (
+                    rate * quantity
+                ).quantize(Decimal("0.01"))
+
+                if item_discount > gross_amount:
+                    raise ValueError(
+                        f"Discount cannot exceed test amount for {test.test_name}."
+                    )
+
+                item_total = (
+                    gross_amount - item_discount
+                ).quantize(Decimal("0.01"))
+
+                subtotal += gross_amount
+                item_discount_total += item_discount
+
+                prepared_items.append({
+                    "test_name": test.test_name,
+                    "test_code": test.test_code,
+                    "rate": rate,
+                    "quantity": quantity,
+                    "discount": item_discount,
+                    "total_amount": item_total,
+                })
+
+            # ==============================================
+            # 5. BILL CALCULATION
+            # ==============================================
+
+            bill_discount = to_decimal(
+                data.get("bill_discount", 0),
+                "bill discount"
+            )
+
+            total_discount = (
+                item_discount_total + bill_discount
+            ).quantize(Decimal("0.01"))
+
+            if total_discount > subtotal:
+                raise ValueError(
+                    "Total discount cannot exceed subtotal."
+                )
+
+            total_amount = (
+                subtotal - total_discount
+            ).quantize(Decimal("0.01"))
+
+            paid_amount = to_decimal(
+                data.get("paid_amount", 0),
+                "paid amount"
+            )
+
+            if paid_amount > total_amount:
+                raise ValueError(
+                    "Paid amount cannot exceed total bill amount."
+                )
+
+            due_amount = (
+                total_amount - paid_amount
+            ).quantize(Decimal("0.01"))
+
+            if paid_amount == 0:
+                payment_status = "Pending"
+
+            elif due_amount == 0:
+                payment_status = "Paid"
+
+            else:
+                payment_status = "Partial"
+
+            # ==============================================
+            # 6. PAYMENT DETAILS
+            # ==============================================
+
+            payment_mode = str(
+                data.get("payment_mode", "Cash")
+            ).strip()
+
+            valid_payment_modes = [
+                "Cash",
+                "UPI",
+                "Card",
+                "Bank Transfer",
+                "Other",
+            ]
+
+            if payment_mode not in valid_payment_modes:
+                raise ValueError("Invalid payment mode.")
+
+            payment_date = (
+                timezone.now() if paid_amount > 0 else None
+            )
+
+            remarks = str(
+                data.get("remarks", "")
+            ).strip()
+
+            # ==============================================
+            # 7. CREATE MAIN BILL
+            # ==============================================
+
+            bill = LabBill.objects.create(
+                patient=patient,
+
+                subtotal=subtotal,
+                discount=total_discount,
+                total_amount=total_amount,
+
+                paid_amount=paid_amount,
+                due_amount=due_amount,
+
+                payment_status=payment_status,
+                payment_mode=payment_mode,
+
+                payment_date=payment_date,
+
+                remarks=remarks,
+            )
+
+            # ==============================================
+            # 8. CREATE BILL ITEMS
+            # ==============================================
+
+            bill_items = []
+
+            for item in prepared_items:
+
+                bill_items.append(
+                    LabBillItem(
+                        bill=bill,
+                        test_name=item["test_name"],
+                        test_code=item["test_code"],
+                        rate=item["rate"],
+                        quantity=item["quantity"],
+                        discount=item["discount"],
+                        total_amount=item["total_amount"],
+                    )
+                )
+
+            LabBillItem.objects.bulk_create(bill_items)
+
+            # ==============================================
+            # 9. SUCCESS RESPONSE
+            # ==============================================
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "Lab bill generated successfully.",
+
+                    "bill": {
+                        "id": bill.id,
+                        "bill_number": bill.bill_number,
+                        "bill_date": bill.bill_date,
+
+                        "patient_id": patient.patient_id,
+                        "patient_category": patient.patient_category,
+                        "patient_name": patient.patient_name,
+                        "mobile": patient.mobile,
+                        "age": patient.age,
+                        "gender": patient.gender,
+                        "patient_address": patient.patient_address,
+
+                        "subtotal": str(bill.subtotal),
+                        "discount": str(bill.discount),
+                        "total_amount": str(bill.total_amount),
+
+                        "paid_amount": str(bill.paid_amount),
+                        "due_amount": str(bill.due_amount),
+
+                        "payment_status": bill.payment_status,
+                        "payment_mode": bill.payment_mode,
+                        "payment_date": bill.payment_date,
+                        "remarks": bill.remarks,
+
+                        "items": [
+                            {
+                                "test_name": item["test_name"],
+                                "test_code": item["test_code"],
+                                "rate": str(item["rate"]),
+                                "quantity": item["quantity"],
+                                "discount": str(item["discount"]),
+                                "total_amount": str(item["total_amount"]),
+                            }
+                            for item in prepared_items
+                        ],
+                    }
+                },
+                status=status.HTTP_201_CREATED
+            )
+
+    except ValueError as e:
+
+        return Response(
+            {"error": str(e)},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    except Exception:
+
+        logger.exception("Lab bill generation failed")
+
+        return Response(
+            {
+                "error": "Unable to generate lab bill. Please check the server error log."
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+
+# =====================================================
+# LAB TEST MASTER LIST + CREATE
+# GET  /api/lab/tests/
+# POST /api/lab/tests/
+# =====================================================
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_test_list(request):
+
+    if request.method == "GET":
+
+        tests = LabTest.objects.all().order_by("test_name")
+
+        # Billing Counter में केवल Active Tests दिखाने के लिए
+        active_only = request.GET.get("active")
+
+        if active_only == "true":
+            tests = tests.filter(status=True)
+
+        serializer = LabTestSerializer(tests, many=True)
+
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    elif request.method == "POST":
+
+        serializer = LabTestSerializer(data=request.data)
+
+        if serializer.is_valid():
+            serializer.save()
+            return Response(
+                serializer.data,
+                status=status.HTTP_201_CREATED
+            )
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+
+# =====================================================
+# LAB TEST MASTER UPDATE + DELETE
+# GET    /api/lab/tests/1/
+# PUT    /api/lab/tests/1/
+# PATCH  /api/lab/tests/1/
+# DELETE /api/lab/tests/1/
+# =====================================================
+
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_test_detail(request, pk):
+
+    try:
+        test = LabTest.objects.get(pk=pk)
+
+    except LabTest.DoesNotExist:
+        return Response(
+            {"error": "Lab Test not found."},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    if request.method == "GET":
+
+        serializer = LabTestSerializer(test)
+        return Response(serializer.data)
+
+    elif request.method in ["PUT", "PATCH"]:
+
+        serializer = LabTestSerializer(
+            test,
+            data=request.data,
+            partial=(request.method == "PATCH")
+        )
+
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data)
+
+        return Response(
+            serializer.errors,
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    elif request.method == "DELETE":
+
+        test.delete()
+
+        return Response(
+            {"message": "Lab Test deleted successfully."},
+            status=status.HTTP_200_OK
+        )

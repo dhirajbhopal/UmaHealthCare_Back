@@ -4,13 +4,12 @@ from .models import (UserLoginInfo , User , MedicineDetail, MedicineSellDetail,
     MedicineDetail,
     MedicineSellDetail,
     MedicineSaleBill,
-    OPDAppointment
+    OPDAppointment,
+    PatientMedicalReport,
+    LabTest,
 )
-
 from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
-from rest_framework import serializers
-
 
 # Automatically fetches your project's active User model (Custom or Default)
 User = get_user_model()
@@ -239,18 +238,6 @@ class MedicineSaleSerializer(serializers.ModelSerializer):
 
         return sale
 
-
-
-
-from decimal import Decimal, ROUND_HALF_UP
-from django.db import transaction
-from rest_framework import serializers
-
-from .models import (
-    MedicineDetail,
-    MedicineSellDetail,
-    MedicineSaleBill
-)
 
 
 class MedicineSaleItemInputSerializer(serializers.Serializer):
@@ -496,7 +483,6 @@ class MedicineSaleSerializer(serializers.ModelSerializer):
     class Meta:
         model = MedicineSellDetail
         fields = [
-            "id",
             "bill_no",
             "sale_date",
             "medicine",
@@ -526,3 +512,92 @@ class PatientSerializer(serializers.ModelSerializer):
     class Meta:
         model = OPDAppointment
         fields = "__all__"
+
+
+
+
+
+
+from rest_framework import serializers
+from .models import PatientMedicalReport
+
+
+class PatientMedicalReportSerializer(serializers.ModelSerializer):
+
+    patient_id = serializers.CharField(
+        source="patient.patient_id",
+        read_only=True
+    )
+
+    patient_name = serializers.CharField(
+        source="patient.patient_name",
+        read_only=True
+    )
+
+    patient_address = serializers.CharField(
+        source="patient.patient_address",
+        read_only=True
+    )
+
+    age = serializers.IntegerField(
+        source="patient.age",
+        read_only=True
+    )
+
+    gender = serializers.CharField(
+        source="patient.gender",
+        read_only=True
+    )
+
+    mobile = serializers.CharField(
+        source="patient.mobile",
+        read_only=True
+    )
+
+    patient_category = serializers.CharField(
+        source="patient.patient_category",
+        read_only=True
+    )
+
+    class Meta:
+        model = PatientMedicalReport
+        fields = [
+            "id",
+            "patient_id",
+            "patient_category",
+            "patient_name",
+            "patient_address",
+            "age",
+            "gender",
+            "mobile",
+            "lab_report_text",
+            "sample_collection_date",
+            "report_date",
+            "investigation",
+            "result",
+            "unit",
+            "ref_range",
+            "created_at",
+        ]
+
+
+#  Lab Test name with payment detail////
+
+
+class LabTestSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = LabTest
+        fields = [
+            "id",
+            "test_name",
+            "test_code",
+            "category",
+            "rate",
+            "description",
+            "status",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+

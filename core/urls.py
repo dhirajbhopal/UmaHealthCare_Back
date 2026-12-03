@@ -5,7 +5,10 @@ from . import views
 from .models import MedicineDetail, MedicineSellDetail
 from .views import (Signup,login_api, opd_appointment_list, book_opd_appointment, print_opd_slip,PasswordResetAPIView,
  PasswordResetConfirmAPIView, ChangePasswordAPIView, medicine_detail, 
- MedicineDetailViewSet, MedicineSaleViewSet, MedicineSaleBillViewSet, PatientViewSet)
+ MedicineDetailViewSet, MedicineSaleViewSet, MedicineSaleBillViewSet,
+ lab_test_list,lab_patient_search,lab_create_bill, PatientViewSet,
+lab_test_list, lab_test_detail,
+ )
 
 
 router = DefaultRouter()
@@ -55,13 +58,29 @@ urlpatterns = [
     path("api/change-password/", views.ChangePasswordAPIView.as_view()),
 
     # Laboratory
+    path("lab/patient-search/",views.lab_patient_search,name="lab-patient-search"),
     path("lab/patient-reports/", views.lab_patient_reports, name="lab_patient_reports"),
     path("lab/create-report/", views.create_lab_report, name="create_lab_report"),
 
      # Medicine Management
     path('medicines/',views.medicine_newentry,name='medicine-newentry'),
     path( 'medicines/<int:pk>/', views.medicine_detail, name='medicine-detail'),
-     path('medicines/counter/', views.medicine_counter, name='medicine-counter'),
+    path('medicines/counter/', views.medicine_counter, name='medicine-counter'),
+
+        # Lab Billing Counter
+    path("lab/tests/", lab_test_list,name="lab-test-list"),
+
+    path(
+        "lab/create-bill/",
+        lab_create_bill,
+        name="lab-create-bill"
+    ),
+    path("lab/tests/", lab_test_list, name="lab-test-list"),
+    path("lab/tests/<int:pk>/", lab_test_detail, name="lab-test-detail"),
+
+
+
+
     # Medicine Management
     path("", include(router.urls)),
 
