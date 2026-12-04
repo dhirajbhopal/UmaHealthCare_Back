@@ -1370,31 +1370,6 @@ class MedicineSaleViewSet(viewsets.ReadOnlyModelViewSet):
         return queryset
 
 
-class MedicineSaleBillViewSet(viewsets.ModelViewSet):
-
-    serializer_class = MedicineSaleBillSerializer
-
-    authentication_classes = [TokenAuthentication]
-    permission_classes = [IsAuthorizedHospitalUser]
-
-    http_method_names = [
-        "get",
-        "post",
-        "head",
-        "options",
-    ]
-
-    queryset = MedicineSaleBill.objects.select_related(
-        "sold_by"
-    ).prefetch_related(
-        "items__medicine"
-    ).all()
-
-    def perform_create(self, serializer):
-        serializer.save()
-
-
-
 
 class PatientViewSet(viewsets.ModelViewSet):
 
@@ -2435,6 +2410,65 @@ def lab_create_bill(request):
             },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
+
+
+#Lab Bill History///
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthorizedHospitalUser])
+def lab_patient_billing_history(request):
+    """Return all lab bills and their items for one selected patient."""
+    patient_id = str(request.query_params.get("patient_id", "")).strip()
+
+    if not patient_id:
+        return Response(
+            {"error": "Patient ID is required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    bills = (
+        LabBill.objects
+        .filter(patient__patient_id__iexact=patient_id)
+        .select_related("patient")
+        .prefetch_related("items")
+        .order_by("-bill_date", "-id")
+    )
+
+    result = []
+    for bill in bills:
+        result.append({
+            "id": bill.id,
+            "bill_number": bill.bill_number,
+            "bill_date": bill.bill_date,
+            "patient_id": bill.patient.patient_id,
+            "patient_name": bill.patient.patient_name,
+            "patient_category": bill.patient.patient_category,
+            "subtotal": str(bill.subtotal),
+            "discount": str(bill.discount),
+            "total_amount": str(bill.total_amount),
+            "paid_amount": str(bill.paid_amount),
+            "due_amount": str(bill.due_amount),
+            "payment_status": bill.payment_status,
+            "payment_mode": bill.payment_mode,
+            "payment_date": bill.payment_date,
+            "remarks": bill.remarks,
+            "items": [
+                {
+                    "id": item.id,
+                    "test_name": item.test_name,
+                    "test_code": item.test_code,
+                    "rate": str(item.rate),
+                    "quantity": item.quantity,
+                    "discount": str(item.discount),
+                    "total_amount": str(item.total_amount),
+                }
+                for item in bill.items.all()
+            ],
+        })
+
+    return Response({"success": True, "bills": result}, status=status.HTTP_200_OK)
+
 
 # =====================================================
 # LAB TEST MASTER LIST + CREATE

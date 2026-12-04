@@ -7,6 +7,7 @@ from .models import (UserLoginInfo , User , MedicineDetail, MedicineSellDetail,
     OPDAppointment,
     PatientMedicalReport,
     LabTest,
+    PatientMedicalReport,
 )
 from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
@@ -513,13 +514,6 @@ class PatientSerializer(serializers.ModelSerializer):
         model = OPDAppointment
         fields = "__all__"
 
-
-
-
-
-
-from rest_framework import serializers
-from .models import PatientMedicalReport
 
 
 class PatientMedicalReportSerializer(serializers.ModelSerializer):

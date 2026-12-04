@@ -75,6 +75,11 @@ urlpatterns = [
         lab_create_bill,
         name="lab-create-bill"
     ),
+    path(
+    "lab/patient-billing-history/",
+    views.lab_patient_billing_history,
+    name="lab-patient-billing-history"
+),
     path("lab/tests/", lab_test_list, name="lab-test-list"),
     path("lab/tests/<int:pk>/", lab_test_detail, name="lab-test-detail"),
 

@@ -549,7 +549,7 @@ class MedicineDetail(models.Model):
 class MedicineSaleBill(models.Model):
 
     bill_no = models.CharField(
-        max_length=10,
+        max_length=20,
         unique=True,
         editable=False
     )

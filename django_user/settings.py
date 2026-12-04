@@ -121,7 +121,7 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'django_user.wsgi.application'
 
-
+"""
  # MySQL Database Configuration for pythonanywhere
 DATABASES = {
     'default': {
@@ -141,7 +141,7 @@ DATABASES = {
         'NAME': BASE_DIR / 'db.sqlite3',
     }
 }
-"""
+
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
